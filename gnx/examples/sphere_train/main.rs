@@ -96,9 +96,9 @@ fn loss_sparkline(losses: &[f32]) -> String {
     // Ratatui's default Sparkline bars fill each cell from below in eighths.
     const BARS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let mut rows = [
-        String::from("Loss "),
-        String::from("     "),
-        String::from("     "),
+        String::from("       "),
+        String::from("Loss   "),
+        String::from("       "),
     ];
     let logs = losses.iter().map(|&x| x.max(f32::MIN_POSITIVE).log10());
     let low = logs.clone().fold(f32::INFINITY, f32::min);
