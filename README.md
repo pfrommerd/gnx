@@ -262,7 +262,7 @@ vertical stripes, horizontal stripes, and a checkerboard. The batch is generated
 in memory and reused as both input and reconstruction target. Each 4×4 patch
 is encoded as an eight-channel vector on the sphere. The progress bar shows
 reconstruction MSE, with an info log every 100 completed iterations. The final
-bar shows the post-update MSE, with the loss sparkline on the next line.
+bar shows the post-update MSE, with a three-row, 60-column log-scale loss sparkline below it.
 Pass `-- --steps 100 --learning-rate 0.001` to tune Adam.
 
 Both examples accept `--device default|xla/cpu|xla/cuda:N|torch/cpu|torch/cuda:N`.

@@ -10,8 +10,8 @@ use gnx::{
     array::{ArrayInfo, DType},
     buffer::{DataHandle, HostBuffer, TransferPolicy},
     graph::{Of, View},
-    nn::{InitializeWith, Param, Rngs, RngsExt, optim},
-    np, random, value_and_grad,
+    nn::{InitializeWith, Param, Rngs, optim},
+    np, value_and_grad,
 };
 use gnx_models::sphere::{
     BackboneConfig, Decoder, DecoderConfig, Encoder, EncoderConfig, Manifold,
@@ -85,10 +85,10 @@ fn scalar<D: Device>(device: &D, value: &Array) -> Result<f32> {
 }
 
 fn format_mse(mse: f32) -> String {
-    if mse > 0.0 && mse < 1e-6 {
-        format!("{mse:.6e}")
+    if mse > 0.0 && mse < 1e-5 {
+        format!("{mse:.5e}")
     } else {
-        format!("{mse:.6}")
+        format!("{mse:.5}")
     }
 }
 
@@ -102,19 +102,29 @@ fn log_mse(updates: u64, mse: f32) {
 
 // Log scaling keeps improvements visible across several orders of magnitude.
 fn loss_sparkline(losses: &[f32]) -> String {
-    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    // Ratatui's default Sparkline bars fill each cell from below in eighths.
+    const BARS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let mut rows = [
+        String::from("Loss "),
+        String::from("     "),
+        String::from("     "),
+    ];
     let logs = losses.iter().map(|&x| x.max(f32::MIN_POSITIVE).log10());
     let low = logs.clone().fold(f32::INFINITY, f32::min);
     let high = logs.clone().fold(f32::NEG_INFINITY, f32::max);
-    logs.map(|x| {
+    for x in logs {
         let level = if high > low {
             (x - low) / (high - low)
         } else {
             0.0
         };
-        BARS[(level * 7.0).round() as usize]
-    })
-    .collect()
+        let mut ticks = (level * (rows.len() * 8) as f32) as usize;
+        for row in rows.iter_mut().rev() {
+            row.push(BARS[ticks.min(8)]);
+            ticks = ticks.saturating_sub(8);
+        }
+    }
+    rows.join("\n")
 }
 
 fn main() -> Result<()> {
@@ -137,11 +147,6 @@ fn main() -> Result<()> {
         (),
         &rngs,
     );
-    // Start each patch with a nonzero direction before projecting onto the sphere.
-    encoder
-        .head
-        .weight
-        .set(random::normal(&rngs.params(), [cfg.token_channels, cfg.width], DType::F32) * 0.02);
     let decoder = Decoder::init(
         DecoderConfig {
             backbone: cfg,
@@ -152,7 +157,7 @@ fn main() -> Result<()> {
     );
     let model = (encoder, decoder);
     block_on(device.eval(&model, opts))?;
-    let initial_head = model.0.head.weight.value();
+
     let loss_and_grad =
         value_and_grad!(|m: &Model, x: Array| mse(m, x), wrt = Of::<Param>::filter());
     let inputs = (&model, images.clone());
@@ -165,42 +170,43 @@ fn main() -> Result<()> {
         )?
         .progress_chars("━╸─"),
     );
-    let mut samples = Vec::with_capacity(17);
-    let sample_every = args.steps.get().div_ceil(16);
+    const COLUMNS: usize = 60;
+    let mut samples = Vec::with_capacity(COLUMNS);
+    // Each column takes the nearest observed step, including both endpoints.
+    let mut sample = |step: u64, mse: f32| {
+        let span = (COLUMNS - 1) as u128;
+        while samples.len() < COLUMNS
+            && (samples.len() as u128 * u128::from(args.steps.get()) + span / 2) / span
+                == u128::from(step)
+        {
+            samples.push(mse);
+        }
+    };
     for step in 0..args.steps.get() {
         let (loss, grads) = loss_and_grad(&model, images.clone());
         optimizer.update(&params, grads)?;
         block_on(device.eval(&(&loss, &model, optimizer.state()), opts))?;
         let loss = scalar(&device, &loss)?;
-        if step % sample_every == 0 {
-            samples.push(loss);
-        }
+        sample(step, loss);
         // The forward pass used the weights after `step` completed updates.
         log_mse(step, loss);
         bar.set_message(format!("MSE: {}", format_mse(loss)));
         bar.inc(1);
     }
     let loss = mse(&model, images);
-    let delta = model.0.head.weight.value() - initial_head;
-    let movement = np::sum(&(&delta * &delta), np::ALL);
-    block_on(device.eval(&(&loss, &movement), opts))?;
+    block_on(device.eval(&loss, opts))?;
     let final_mse = scalar(&device, &loss)?;
-    samples.push(final_mse);
+    sample(args.steps.get(), final_mse);
     log_mse(args.steps.get(), final_mse);
-    log::info!(
-        "Encoder head update (L2): {:.6}",
-        scalar(&device, &movement)?.sqrt()
-    );
     let summary = format!("MSE: {}", format_mse(final_mse));
     let sparkline = loss_sparkline(&samples);
     if progress.is_hidden() {
-        println!("Trained  {0}/{0}  {summary}\nLoss {sparkline}", args.steps);
+        println!("Trained  {0}/{0}  {summary}\n{sparkline}", args.steps);
     } else {
-        bar.set_prefix(sparkline);
         bar.set_style(
-            ProgressStyle::with_template(
-                "Trained   {bar:24.green} 100%  {pos}/{len}  {msg}\nLoss {prefix}",
-            )?
+            ProgressStyle::with_template(&format!(
+                "Trained   {{bar:24.green}} 100%  {{pos}}/{{len}}  {{msg}}\n{sparkline}",
+            ))?
             .progress_chars("━╸─"),
         );
         bar.finish_with_message(summary);
