@@ -175,23 +175,24 @@ pub fn linearize(
         .map(|info| joint.input(info.clone()))
         .collect();
     let mut tangent_inputs = Vec::new();
-    let mut duals = |params: &[VarInfo], primals: &[Var], flags: &[bool], joint: &mut Builder| {
-        params
-            .iter()
-            .zip(primals)
-            .zip(flags)
-            .map(|((info, &primal), &flag)| Dual {
-                primal,
-                tangent: if flag {
-                    let var = joint.input(info.clone());
-                    tangent_inputs.push(var);
-                    Tangent::Var(var)
-                } else {
-                    Tangent::Zero
-                },
-            })
-            .collect::<Vec<_>>()
-    };
+    let mut duals =
+        |params: &[VarInfo], primals: &[Var], flags: &[bool], joint: &mut Builder| {
+            params
+                .iter()
+                .zip(primals)
+                .zip(flags)
+                .map(|((info, &primal), &flag)| Dual {
+                    primal,
+                    tangent: if flag {
+                        let var = joint.input(info.clone());
+                        tangent_inputs.push(var);
+                        Tangent::Var(var)
+                    } else {
+                        Tangent::Zero
+                    },
+                })
+                .collect::<Vec<_>>()
+        };
     if closure.len() != closure_infos.len() || inputs.len() != input_infos.len() {
         return Err(TransformError::invalid("linearize binding arity"));
     }
@@ -244,11 +245,12 @@ pub fn split(
     tangents: usize,
     primals: usize,
 ) -> TransformResult<(Arc<RootExpr>, Arc<RootExpr>, Vec<VarInfo>)> {
-    let params = |params: &mut dyn Iterator<Item = gnx_expr::Param<'_>>| -> Vec<(Var, VarInfo)> {
-        params
-            .map(|param| (param.var(), param.info_ref().to_owned()))
-            .collect()
-    };
+    let params =
+        |params: &mut dyn Iterator<Item = gnx_expr::Param<'_>>| -> Vec<(Var, VarInfo)> {
+            params
+                .map(|param| (param.var(), param.info_ref().to_owned()))
+                .collect()
+        };
     let inputs = params(&mut joint.inputs());
     let split_at = inputs.len() - tangents;
     let (primal_inputs, tangent_inputs) = inputs.split_at(split_at);

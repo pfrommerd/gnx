@@ -9,10 +9,11 @@
 //! is made from a builder (`BroadcastInDim { .. }`) that is stored as the
 //! operation (`BroadcastInDimOperation`).
 
+use crate::AsShape;
 use gnx_expr::{Eqn, LoweringError, Op};
 use rkyv::{Archive, Serialize, rend::u32_le, vec::ArchivedVec};
 
-use crate::ArrayInfo;
+use crate::ArrayInfoBuilder;
 
 /// Defines operations without parameters.
 #[doc(hidden)]
@@ -115,11 +116,10 @@ pub fn arity(eqn: Eqn<'_>, inputs: usize) -> Result<()> {
 #[doc(hidden)]
 pub fn result_rank(eqn: Eqn<'_>) -> Result<usize> {
     let output = (eqn.outputs().next()).ok_or_else(|| signature("array operation signature"))?;
-    Ok(ArrayInfo::from_info(&output.info_ref().to_owned())
+    Ok(ArrayInfoBuilder::from_info(&output.info_ref().to_owned())
         .ok_or_else(|| signature("array operations produce arrays"))?
         .shape()
-        .dims()
-        .len())
+        .rank())
 }
 
 #[doc(hidden)]

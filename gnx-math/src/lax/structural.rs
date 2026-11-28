@@ -1,10 +1,11 @@
 use super::*;
+use gnx_base::AsShape;
 use gnx_expr::{Invocation, VarInfo};
 pub use ops::contraction::DotDimensions;
 
-fn fixed(x: &Array) -> Result<Vec<usize>> {
-    x.fixed_dims()
-        .map_err(|_| signature("operation requires fixed dimensions"))
+fn fixed(x: &Array) -> Result<&[usize]> {
+    x.try_dims()
+        .ok_or_else(|| signature("operation requires fixed dimensions"))
 }
 
 primitive!(/// Permute the axes of a fixed-shape array.
@@ -20,7 +21,7 @@ pub fn try_transpose(x: &Array, permutation: &[usize]) -> Result<Array> {
     Ok(invoke_array(
         ops::transpose_op(permutation),
         &[x],
-        &ArrayInfo::new(shape, x.dtype()),
+        &ArrayInfoBuilder::new(shape, x.dtype()),
     ))
 }
 primitive!(/// Select elements from matching-shape operands using a boolean predicate.
@@ -38,7 +39,7 @@ pub fn try_select(predicate: &Array, yes: &Array, no: &Array) -> Result<Array> {
     Ok(invoke_array(
         ops::select_op(),
         &[predicate, yes, no],
-        &ArrayInfo::new(yes.shape(), yes.dtype()),
+        &ArrayInfoBuilder::new(yes.shape(), yes.dtype()),
     ))
 }
 
@@ -53,7 +54,7 @@ pub fn try_scalar(value: impl crate::IntoScalar, dtype: DType) -> Result<Array> 
 /// A zero-filled array of the specified shape and dtype.
 pub fn zeros(shape: impl IntoShape, dtype: DType) -> Array {
     assert!(!dtype.is_key(), "construct keys with random::key");
-    invoke_array(ops::zeros_op(), &[], &ArrayInfo::new(shape, dtype))
+    invoke_array(ops::zeros_op(), &[], &ArrayInfoBuilder::new(shape, dtype))
 }
 
 primitive!(/// Coordinates along `axis` in a fixed output shape.
@@ -61,10 +62,7 @@ primitive!(/// Coordinates along `axis` in a fixed output shape.
 /// Checked variant of [`iota`].
 pub fn try_iota(shape: impl IntoShape, axis: usize, dtype: DType) -> Result<Array> {
     let shape = shape.into_shape();
-    if !shape.dims().iter().all(|d| matches!(d, Dim::Fixed(_)))
-        || axis >= shape.dims().len()
-        || dtype == DType::Bool
-        || dtype.is_key()
+    if shape.try_dims().is_none() || axis >= shape.rank() || dtype == DType::Bool || dtype.is_key()
     {
         return Err(signature(
             "iota requires an in-range axis and numeric dtype",
@@ -73,14 +71,14 @@ pub fn try_iota(shape: impl IntoShape, axis: usize, dtype: DType) -> Result<Arra
     Ok(invoke_array(
         ops::creation::iota(axis),
         &[],
-        &ArrayInfo::new(shape, dtype),
+        &ArrayInfoBuilder::new(shape, dtype),
     ))
 }
 primitive!(/// Slice one fixed-size axis with a half-open interval.
     slice_axis, try_slice_axis(x: &Array, axis: usize, start: usize, end: usize) -> Array);
 /// Checked variant of [`slice_axis`].
 pub fn try_slice_axis(x: &Array, axis: usize, start: usize, end: usize) -> Result<Array> {
-    let mut dims = fixed(x)?;
+    let mut dims = fixed(x)?.to_vec();
     if axis >= dims.len() || start > end || end > dims[axis] {
         return Err(signature("invalid slice interval or axis"));
     }
@@ -90,7 +88,7 @@ pub fn try_slice_axis(x: &Array, axis: usize, start: usize, end: usize) -> Resul
     Ok(invoke_array(
         ops::indexing::slice(&ranges),
         &[x],
-        &ArrayInfo::new(Shape::fixed(dims), x.dtype()),
+        &ArrayInfoBuilder::new(ShapeBuilder::fixed(dims), x.dtype()),
     ))
 }
 primitive!(/// Join fixed-shape arrays along an existing axis.
@@ -100,7 +98,7 @@ pub fn try_concatenate(xs: &[&Array], axis: usize) -> Result<Array> {
     let Some(x) = xs.first() else {
         return Err(signature("concatenate needs an operand"));
     };
-    let mut dims = fixed(x)?;
+    let mut dims = fixed(x)?.to_vec();
     if axis >= dims.len() {
         return Err(signature("concatenate axis out of range"));
     }
@@ -123,7 +121,7 @@ pub fn try_concatenate(xs: &[&Array], axis: usize) -> Result<Array> {
     Ok(invoke_array(
         ops::shape::concatenate(axis),
         xs,
-        &ArrayInfo::new(Shape::fixed(dims), x.dtype()),
+        &ArrayInfoBuilder::new(ShapeBuilder::fixed(dims), x.dtype()),
     ))
 }
 fn check_slice(dims: &[usize], sizes: &[usize], starts: &[&Array]) -> Result<()> {
@@ -134,9 +132,7 @@ fn check_slice(dims: &[usize], sizes: &[usize], starts: &[&Array]) -> Result<()>
         return Err(signature("slice sizes must fit the operand shape"));
     }
     if starts.iter().any(|x| {
-        !x.shape().dims().is_empty()
-            || !elementwise::integer(x.dtype())
-            || x.dtype() != starts[0].dtype()
+        x.shape().rank() != 0 || !elementwise::integer(x.dtype()) || x.dtype() != starts[0].dtype()
     }) {
         return Err(signature(
             "slice starts must be integer scalars of one dtype",
@@ -148,7 +144,7 @@ primitive!(/// Extract a fixed-size slice starting at runtime scalar indices.
     dynamic_slice, try_dynamic_slice(x: &Array, starts: &[&Array], sizes: impl IntoShape) -> Array);
 /// Checked variant of [`dynamic_slice`].
 pub fn try_dynamic_slice(x: &Array, starts: &[&Array], sizes: impl IntoShape) -> Result<Array> {
-    let info = ArrayInfo::new(sizes, x.dtype());
+    let info = ArrayInfoBuilder::new(sizes, x.dtype());
     check_slice(&fixed(x)?, &ops::fixed_dims(&info)?, starts)?;
     let mut inputs = vec![x];
     inputs.extend_from_slice(starts);
@@ -167,7 +163,7 @@ pub fn try_dynamic_update_slice(x: &Array, update: &Array, starts: &[&Array]) ->
     Ok(invoke_array(
         ops::indexing::dynamic_update_slice(),
         &inputs,
-        &ArrayInfo::new(x.shape(), x.dtype()),
+        &ArrayInfoBuilder::new(x.shape(), x.dtype()),
     ))
 }
 primitive!(/// Generalized dot product. Output axes are batch, free lhs, then free rhs axes.
@@ -212,7 +208,7 @@ pub fn try_dot_general(lhs: &Array, rhs: &Array, axes: DotDimensions) -> Result<
                 .zip(used_b)
                 .filter_map(|(&n, used)| (!used).then_some(n)),
         );
-    let info = ArrayInfo::new(Shape::fixed(dims), lhs.dtype());
+    let info = ArrayInfoBuilder::new(ShapeBuilder::fixed(dims), lhs.dtype());
     Ok(invoke_array(
         ops::contraction::dot_general(axes),
         &[lhs, rhs],
@@ -223,7 +219,7 @@ primitive!(/// Largest `k` values along the last axis, and their `i32` indices.
     top_k, try_top_k(x: &Array, k: usize) -> (Array, Array));
 /// Checked variant of [`top_k`].
 pub fn try_top_k(x: &Array, k: usize) -> Result<(Array, Array)> {
-    let mut dims = fixed(x)?;
+    let mut dims = fixed(x)?.to_vec();
     let last = dims
         .last_mut()
         .ok_or_else(|| signature("top_k needs a non-scalar operand"))?;
@@ -231,8 +227,8 @@ pub fn try_top_k(x: &Array, k: usize) -> Result<(Array, Array)> {
         return Err(signature("invalid top_k extent or dtype"));
     }
     *last = k;
-    let shape = Shape::fixed(dims);
-    let info = |dtype| VarInfo::new(ArrayInfo::new(shape.clone(), dtype));
+    let shape = ShapeBuilder::fixed(dims);
+    let info = |dtype| VarInfo::new(ArrayInfoBuilder::new(shape.clone(), dtype));
     let outputs = Invocation::invoke(
         ops::ordering::top_k(k),
         vec![],

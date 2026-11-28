@@ -6,9 +6,9 @@ mod model;
 use clap::Parser;
 use futures_executor::block_on;
 use gnx::{
-    Array, Device, DeviceHandle, Eval, ExecOpts, Shape,
-    array::{ArrayInfo, DType},
-    buffer::{DataHandle, HostBuffer, TransferPolicy},
+    Array, Device, DeviceHandle, Eval, ExecOpts, ShapeBuilder,
+    array::{ArrayInfoBuilder, DType},
+    buffer::{ArrayHandle, LocalArray, TransferPolicy},
     nn::{CacheKey, KVCache},
 };
 use model::{Config, Model, Weights};
@@ -27,7 +27,7 @@ struct Checkpoint {
     text_config: Config,
 }
 
-fn weights(dir: &Path) -> Result<Weights> {
+fn weights(dir: &Path, device: &impl Device) -> Result<Weights> {
     let mut weights = Weights::new();
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
@@ -45,11 +45,9 @@ fn weights(dir: &Path) -> Result<Weights> {
                 safetensors::Dtype::F32 => DType::F32,
                 other => return Err(format!("{name}: unsupported weight dtype {other:?}").into()),
             };
-            let info = ArrayInfo::new(Shape::fixed(v.shape().iter().copied()), dtype);
-            let array = Array::from_data(DataHandle::new(HostBuffer::copy_from_slice(
-                info,
-                v.data(),
-            )?));
+            let info = ArrayInfoBuilder::new(ShapeBuilder::fixed(v.shape().iter().copied()), dtype);
+            let local = LocalArray::copy_from_slice(info, v.data())?;
+            let array = Array::from_data(block_on(device.put(&local))?);
             if weights.insert(name.clone(), array).is_some() {
                 return Err(format!("duplicate weight {name} in {}", path.display()).into());
             }
@@ -116,13 +114,7 @@ fn main() -> Result<()> {
         .token_to_id("<|im_end|>")
         .filter(|&id| (id as usize) < model.vocab_size)
         .ok_or("tokenizer must define a valid <|im_end|> token")?;
-    let mut w = weights(&dir)?;
-    // Upload once (XLA CPU can borrow the aligned host storage).
-    for array in w.values_mut() {
-        *array = Array::from_data(block_on(
-            device.upload(array.data().unwrap(), TransferPolicy::AllowCopy),
-        )?);
-    }
+    let w = weights(&dir, &device)?;
     let session = Decoder {
         capacity,
         timings,
@@ -153,9 +145,9 @@ fn load_model(config: Config, weights: Weights, device: &impl Device) -> Result<
 }
 
 fn index(i: i32) -> io::Result<Array> {
-    Ok(Array::from_data(DataHandle::new(
-        HostBuffer::copy_from_slice(
-            ArrayInfo::new(Shape::fixed([]), DType::I32),
+    Ok(Array::from_data(ArrayHandle::new(
+        LocalArray::copy_from_slice(
+            ArrayInfoBuilder::new(ShapeBuilder::fixed([]), DType::I32),
             &i.to_le_bytes(),
         )?,
     )))
@@ -264,23 +256,22 @@ impl<D: Device> Decoder<D> {
         }
         let first = first.expect("nonempty prompt");
         if self.timings {
-            block_on(device.download(first.data().expect("prefill evaluated")))?;
+            block_on(first.fetch())?;
             eprintln!("First token: {:.3} s", started.elapsed().as_secs_f64());
         }
         let decode_started = std::time::Instant::now();
         let result = model.decode(&first, &index(*end as i32)?, &cache);
         drop(cache);
         block_on(device.eval(&result, opts))?;
-        let read = |x: &Array| block_on(device.download(x.data().expect("decode evaluated")));
         let (tokens, count, last) = result;
-        if u32::from_le_bytes(read(&last)?.bytes().try_into()?) != *end {
+        if block_on(last.item::<i32>())? as u32 != *end {
             return Err(ContextExhausted(self.capacity).into());
         }
-        let count = usize::try_from(i32::from_le_bytes(read(&count)?.bytes().try_into()?))?;
+        let count = usize::try_from(block_on(count.item::<i32>())?)?;
         if count > self.capacity - ids.len() {
             return Err("invalid decode length".into());
         }
-        let buffer = read(&tokens)?;
+        let buffer = block_on(tokens.fetch())?;
         let generated = buffer
             .bytes()
             .chunks_exact(4)

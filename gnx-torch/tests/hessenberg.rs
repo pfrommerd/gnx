@@ -1,13 +1,17 @@
 mod support;
 use gnx_base::pass::Builder;
 use gnx_expr::VarInfo;
-use gnx_math::{ArrayInfo, DType, Shape, ops::linalg::hessenberg};
+use gnx_math::{ArrayInfoBuilder, DType, ShapeBuilder, ops::linalg::hessenberg};
 use gnx_torch::TorchDevice;
 use tch::{CModule, Kind, Tensor};
 
 fn compile(shape: &[usize], dtype: DType) -> Vec<CModule> {
-    let ty =
-        |dims: &[usize]| VarInfo::new(ArrayInfo::new(Shape::fixed(dims.iter().copied()), dtype));
+    let ty = |dims: &[usize]| {
+        VarInfo::new(ArrayInfoBuilder::new(
+            ShapeBuilder::fixed(dims.iter().copied()),
+            dtype,
+        ))
+    };
     let n = shape[shape.len() - 1];
     let mut tau_shape = shape[..shape.len() - 1].to_vec();
     *tau_shape.last_mut().unwrap() = n.saturating_sub(1);

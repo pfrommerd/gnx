@@ -3,7 +3,8 @@ use gnx_base::Device as _;
 use gnx_base::pass::Builder;
 use gnx_expr::{Value, VarInfo};
 use gnx_math::{
-    ArrayInfo, DType, DataHandle, ExecOpts, HostBuffer, MemoryLocation, Shape, TransferPolicy,
+    ArrayHandle, ArrayInfoBuilder, DType, ExecOpts, LocalArray, MemoryLocation, ShapeBuilder,
+    TransferPolicy,
     ops::{add_op, creation::iota},
 };
 use gnx_torch::TorchDevice;
@@ -29,7 +30,7 @@ fn cuda_import_compile_replay_and_readback() {
     let d = TorchDevice::cuda(0, gnx_base::cache::Cache::in_memory()).unwrap();
     let same = TorchDevice::cuda(0, gnx_base::cache::Cache::in_memory()).unwrap();
     assert_eq!(d.id(), same.id());
-    let info = ArrayInfo::new(Shape::fixed([3]), DType::F32);
+    let info = ArrayInfoBuilder::new(ShapeBuilder::fixed([3]), DType::F32);
     let ty = VarInfo::new(info.clone());
     let mut b = Builder::new();
     let x = b.input(ty.clone());
@@ -37,26 +38,26 @@ fn cuda_import_compile_replay_and_readback() {
     let result = b.emit1(add_op(), &[x, idx], ty);
     let p =
         futures_executor::block_on(d.compile(&b.finish(vec![result]).build().unwrap())).unwrap();
-    let input = DataHandle::new(
-        HostBuffer::copy_from_slice(
-            info,
-            &[1f32, 2., 3.]
-                .into_iter()
-                .flat_map(f32::to_le_bytes)
-                .collect::<Vec<_>>(),
-        )
-        .unwrap(),
+    let input = LocalArray::copy_from_slice(
+        info,
+        &[1f32, 2., 3.]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(
+        futures_executor::block_on(d.put_with(&input, TransferPolicy::RequireZeroCopy)).is_err()
     );
-    assert!(futures_executor::block_on(d.upload(&input, TransferPolicy::RequireZeroCopy)).is_err());
-    let owned = futures_executor::block_on(same.upload(&input, TransferPolicy::AllowCopy)).unwrap();
+    let owned = futures_executor::block_on(same.put(&input)).unwrap();
     let mut v = Value::new(owned);
     for expected in [[1f32, 3., 5.], [1., 4., 7.]] {
         v = p.run(&[v], ExecOpts::default()).unwrap().pop().unwrap();
-        let out = v.downcast::<DataHandle>().unwrap();
+        let out = v.downcast::<ArrayHandle>().unwrap();
         assert!(
             matches!(&out.shards()[0].location,MemoryLocation::Device{device,..} if *device==d.id())
         );
-        let buf = futures_executor::block_on(same.download(out)).unwrap();
+        let buf = futures_executor::block_on(out.fetch()).unwrap();
         assert_eq!(
             buf.bytes(),
             expected

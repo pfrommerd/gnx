@@ -1,10 +1,10 @@
-use gnx_base::{Array, ArrayInfo, ArrayRef, DType, Shape};
-use gnx_expr::trace::{CellKey, CellTrace, TraceContext, Trace, Tracer, TracerKey};
+use gnx_base::{Array, ArrayInfoBuilder, ArrayRef, DType, ShapeBuilder};
 use gnx_expr::VarInfo;
+use gnx_expr::trace::{CellKey, CellTrace, Trace, TraceContext, Tracer, TracerKey};
 use gnx_graph::{Filter, Graph, GraphContext, GraphSource, Of, TypedGraph};
 
 fn f32x4_info() -> VarInfo {
-    VarInfo::new(ArrayInfo::new(Shape::fixed([4]), DType::F32))
+    VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([4]), DType::F32))
 }
 
 #[test]
@@ -54,11 +54,7 @@ fn of_trace_cell_ref_extracts_array_ref_inner_cell() {
     let extracted: CellTrace = array_ref.as_source().leaf(()).unwrap();
     assert_eq!(CellKey::from(&extracted), CellKey::from(&inner));
 
-    assert!(
-        Of::<CellTrace>::filter()
-            .matches_ref(&array_ref)
-            .is_err()
-    );
+    assert!(Of::<CellTrace>::filter().matches_ref(&array_ref).is_err());
     assert!(
         Of::<CellTrace>::filter()
             .matches_ref(array_ref.tracer().cell_ref())

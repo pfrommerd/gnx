@@ -2,7 +2,8 @@ use futures_executor::block_on;
 use gnx_base::ops::reduction::reduce_add_op;
 use gnx_expr::{EqnSource, ExprBuilder, Value, VarInfo, VarScope};
 use gnx_math::{
-    ArrayInfo, DType, DataHandle, Device, ExecOpts, HostBuffer, Shape, TransferPolicy, ops::*,
+    ArrayHandle, ArrayInfoBuilder, DType, Device, ExecOpts, LocalArray, ShapeBuilder,
+    TransferPolicy, ops::*,
 };
 use gnx_torch::TorchDevice;
 
@@ -10,26 +11,26 @@ const COPY: ExecOpts = ExecOpts {
     transfers: TransferPolicy::AllowCopy,
 };
 fn ty(shape: &[usize]) -> VarInfo {
-    VarInfo::new(ArrayInfo::new(
-        Shape::fixed(shape.iter().copied()),
+    VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed(shape.iter().copied()),
         DType::F32,
     ))
 }
 fn array(shape: &[usize], data: &[f32]) -> Value {
-    let info = ArrayInfo::new(Shape::fixed(shape.iter().copied()), DType::F32);
+    let info = ArrayInfoBuilder::new(ShapeBuilder::fixed(shape.iter().copied()), DType::F32);
     let bytes = data
         .iter()
         .flat_map(|v| v.to_le_bytes())
         .collect::<Vec<_>>();
-    Value::new(DataHandle::new(
-        HostBuffer::copy_from_slice(info, &bytes).unwrap(),
+    Value::new(ArrayHandle::new(
+        LocalArray::copy_from_slice(info, &bytes).unwrap(),
     ))
 }
-fn data(v: &Value) -> &DataHandle {
+fn data(v: &Value) -> &ArrayHandle {
     v.downcast().unwrap()
 }
-fn read(device: &TorchDevice, value: &Value) -> Vec<f32> {
-    block_on(device.download(data(value)))
+fn read(value: &Value) -> Vec<f32> {
+    block_on(data(value).fetch())
         .unwrap()
         .bytes()
         .chunks_exact(4)
@@ -74,10 +75,10 @@ fn replay_with_fresh_captures_and_inputs() {
             compiled.run(&args, ExecOpts::default()).unwrap_err().kind(),
             std::io::ErrorKind::Unsupported
         );
-        let args = args.map(|v| Value::new(block_on(d.upload(data(&v), COPY.transfers)).unwrap()));
+        let args = args.map(|v| Value::new(block_on(d.put(&data(&v).to_host().unwrap())).unwrap()));
         let out = compiled.run(&args, ExecOpts::default()).unwrap();
-        assert_eq!(read(&d, &out[0]), product);
-        assert_eq!(read(&d, &out[2]), sum);
+        assert_eq!(read(&out[0]), product);
+        assert_eq!(read(&out[2]), sum);
         let id = |v: &Value| data(v).single_allocation().unwrap().id();
         assert_eq!(id(&out[1]), id(&args[0]));
         assert_eq!(id(&out[0]), id(&out[3]));
@@ -114,8 +115,8 @@ fn device_executes_shape_ops_and_reduction() {
     .build()
     .unwrap();
     let out = block_on(d.execute(body, [array(&[2, 2], &[1., 2., 3., 4.])], COPY)).unwrap();
-    assert_eq!(read(&d, &out[0]), [1., 3., 2., 4.]);
-    assert_eq!(read(&d, &out[1]), [3., 9., 6., 12.]);
+    assert_eq!(read(&out[0]), [1., 3., 2., 4.]);
+    assert_eq!(read(&out[1]), [3., 9., 6., 12.]);
 }
 
 #[test]
@@ -160,5 +161,5 @@ fn unsupported_live_op_fails_but_dead_op_is_pruned() {
         .unwrap()
         .run(&[array(&[2], &[3., 4.])], ExecOpts::default())
         .unwrap();
-    assert_eq!(read(&d, &out[0]), [1., 1.]);
+    assert_eq!(read(&out[0]), [1., 1.]);
 }

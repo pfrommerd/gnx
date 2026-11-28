@@ -4,8 +4,12 @@ pub use ops::contraction::{ConvAxes, ConvKernelAxes, ConvParameters};
 primitive!(/// General N-dimensional dilated convolution with explicit layouts and grouping.
     conv_general_dilated, try_conv_general_dilated(x:&Array, kernel:&Array, p:ConvParameters)->Array);
 pub fn try_conv_general_dilated(x: &Array, kernel: &Array, p: ConvParameters) -> Result<Array> {
-    let d = x.fixed_dims()?;
-    let k = kernel.fixed_dims()?;
+    let d = x
+        .try_dims()
+        .ok_or_else(|| signature("operation requires fixed dimensions"))?;
+    let k = kernel
+        .try_dims()
+        .ok_or_else(|| signature("operation requires fixed dimensions"))?;
     let rank = d.len();
     let valid = |spatial: &[usize], a: usize, b: usize| {
         let mut axes = spatial.to_vec();
@@ -81,6 +85,6 @@ pub fn try_conv_general_dilated(x: &Array, kernel: &Array, p: ConvParameters) ->
     Ok(invoke_array(
         ops::contraction::conv_general_dilated(p),
         &[x, kernel],
-        &ArrayInfo::new(shape, x.dtype()),
+        &ArrayInfoBuilder::new(shape, x.dtype()),
     ))
 }

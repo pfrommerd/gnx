@@ -131,8 +131,10 @@ Compile once with `let program = TorchDevice::cpu(cache)?.compile(&expr).await?`
 call `program.run(&args, opts)?` with captures followed by explicit inputs.
 Use `ExecOpts { transfers: TransferPolicy::AllowCopy }` for host inputs; tensors
 already imported on the device can be reused with the default zero-copy policy.
-With `gnx::Device` in scope, `device.download(&handle).await?` reads a result
-back into a packed `HostBuffer` on either backend.
+`handle.fetch().await?` reads a result back into a packed `LocalArray` on either
+backend. Evaluated arrays also support `array.fetch().await?` directly. For a
+single element, use `let n: i32 = array.item().await?`; the value is converted if it is
+exactly representable in the requested Rust type. On a `LocalArray`, `item()` is synchronous.
 
 Use `TorchDevice::cuda(0, cache)?` for the first CUDA-visible GPU. This requires a
 compatible NVIDIA driver and the CUDA-enabled runtime selected by `--features cuda`.
@@ -212,12 +214,13 @@ use gnx_xla::XlaDevice;
 
 let gpu = XlaDevice::cuda(0, Cache::in_memory())?;
 gpu.eval(&result, ExecOpts { transfers: TransferPolicy::AllowCopy }).await?;
-let host = gpu.download(result.data().unwrap()).await?;
+let host = result.fetch().await?;
 ```
 
 `ExecOpts::default()` requires zero-copy inputs. To upload a persistent weight
-once, use `gpu.upload(&data, TransferPolicy::AllowCopy).await?`; subsequent evaluations
-on that GPU can reuse the returned handle under the default policy.
+once, use `gpu.put(&local).await?`; subsequent evaluations
+on that GPU can reuse the returned handle under the default policy. When a copy
+is unacceptable, call `gpu.put_with(&local, TransferPolicy::RequireZeroCopy).await?`.
 
 For an offline build or a custom runtime, set `XLA_EXTENSION_DIR` to the
 unpacked `xla_extension` directory to bypass the managed XLA and CUDA downloads.
@@ -248,7 +251,7 @@ Run `maturin develop --features xla` from `gnxlib/` to enable
 copied directly into that storage, including strided or byte-swapped inputs. CPU
 PJRT borrows the resulting allocation, so `await device.eval(roots)` needs no
 extra input copy and takes no `allow_copy` flag. In Rust, use
-`HostBuffer::copy_from_slice` to create an aligned snapshot. Results already
+`LocalArray::copy_from_slice` to create an aligned snapshot. Results already
 owned by the same XLA client can also be reused without copying.
 
 ## Sphere encoder training in Rust
@@ -381,7 +384,7 @@ available in `gnx-transforms` and the Python frontend.
 
 ## Concrete array storage
 
-`gnx_math::DataHandle` carries shape and dtype, shard ranges and replicas, memory
+`gnx_math::ArrayHandle` carries shape and dtype, shard ranges and replicas, memory
 location, and a storage reference. Storage may be owned packed host bytes, an
 immutable local memory view, or an opaque allocation reference. A whole-array
 reference can describe distributed data even if none of its shards is addressable
@@ -399,4 +402,4 @@ borrowing NumPy or Torch storage from Rust requires the caller to guarantee no
 writable aliases; the Python constructors instead copy. CPU XLA can import a
 compatible local host view without copying; its own outputs remain same-client
 references. XLA does not implement device-to-device DLPack interchange. Use
-`XlaDevice::download` for explicit host readback. `RequireZeroCopy` never silently falls back to a transfer.
+`ArrayHandle::fetch` for explicit host readback. `RequireZeroCopy` never silently falls back to a transfer.

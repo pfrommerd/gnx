@@ -2,15 +2,16 @@
 //! and matching-dtype rules as the Rust array operators.
 //!
 //! ```
-//! use gnx_math::{Array, ArrayInfo, DType, Shape, np};
-//! let arg = |shape| Array::placeholder(ArrayInfo::new(shape, DType::F32));
-//! let x = arg(Shape::fixed([2, 3]));
-//! let bias = arg(Shape::fixed([3]));
+//! use gnx_math::{Array, ArrayInfoBuilder, DType, ShapeBuilder, np};
+//! let arg = |shape| Array::placeholder(ArrayInfoBuilder::new(shape, DType::F32));
+//! let x = arg(ShapeBuilder::fixed([2, 3]));
+//! let bias = arg(ShapeBuilder::fixed([3]));
 //! let score = np::sum(&np::tanh(&np::add(&x, &bias)), -1);
-//! assert_eq!(score.shape(), Shape::fixed([2]));
+//! assert_eq!(score.shape(), &ShapeBuilder::fixed([2]));
 //! ```
 
 use crate::{Array, lax};
+use gnx_base::AsShape;
 use gnx_base::ops::signature;
 use gnx_expr::LoweringError;
 
@@ -35,8 +36,8 @@ pub fn add(x: &Array, y: &Array) -> Array {
 /// axis of `x` with the second-to-last axis of `y` (its only axis for vectors).
 /// Other axes are retained independently, not treated as batch dimensions.
 pub fn try_dot(x: &Array, y: &Array) -> Result<Array, LoweringError> {
-    let lhs_rank = x.shape().dims().len();
-    let rhs_rank = y.shape().dims().len();
+    let lhs_rank = x.shape().rank();
+    let rhs_rank = y.shape().rank();
     if lhs_rank == 0 || rhs_rank == 0 {
         return x.try_mul(y);
     }
@@ -94,7 +95,7 @@ impl From<Vec<isize>> for Axes {
 /// Sum over a signed axis, a list of axes, or [`ALL`]. Keeps the input dtype;
 /// for boolean arrays this computes logical OR. Duplicate axes are invalid.
 pub fn try_sum(x: &Array, axes: impl Into<Axes>) -> Result<Array, LoweringError> {
-    let rank = x.shape().dims().len();
+    let rank = x.shape().rank();
     let axes = match axes.into() {
         Axes::All => (0..rank).collect(),
         Axes::List(list) => {
@@ -125,7 +126,7 @@ pub fn sum(x: &Array, axes: impl Into<Axes>) -> Array {
 
 // Subtract the last-axis maximum before exponentiating. Its shape also gives
 // the singleton axis needed to broadcast the normalization sum back over x.
-fn centered(x: &Array) -> (Array, crate::Shape) {
+fn centered(x: &Array) -> (Array, crate::ShapeBuilder) {
     use crate::DType::*;
     let work = match x.dtype() {
         BF16 | F16 | F32 => F32,
@@ -134,7 +135,7 @@ fn centered(x: &Array) -> (Array, crate::Shape) {
     };
     let x = x.astype(work);
     let (max, _) = lax::top_k(&x, 1);
-    let shape = max.shape();
+    let shape = max.shape().to_builder();
     (x - max, shape)
 }
 
@@ -154,7 +155,7 @@ pub fn log_softmax(x: &Array) -> Array {
     let log_sum = gnx_base::invoke_array(
         crate::ops::elementwise::log(),
         &[&s],
-        &crate::ArrayInfo::new(s.shape(), s.dtype()),
+        &crate::ArrayInfoBuilder::new(s.shape(), s.dtype()),
     );
     (z - log_sum).astype(x.dtype())
 }

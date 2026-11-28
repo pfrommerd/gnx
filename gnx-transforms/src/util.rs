@@ -4,19 +4,19 @@ use gnx_base::ops::{
     add_op, broadcast_in_dim_op, mul_op, rev_op, select_op, transpose_op, zeros_op,
 };
 use gnx_base::pass::Builder;
-use gnx_base::{ArrayInfo, DType, IntoShape, fixed_dims};
+use gnx_base::{ArrayInfoBuilder, DType, IntoShape, fixed_dims};
 use gnx_expr::{Eqn, ExprHandle, Ref, SubExprBuilder, Var, VarInfo};
 
 use crate::{TransformError, TransformResult};
 
-pub fn array(info: &VarInfo) -> TransformResult<ArrayInfo> {
-    ArrayInfo::from_info(info).ok_or_else(|| {
+pub fn array(info: &VarInfo) -> TransformResult<ArrayInfoBuilder> {
+    ArrayInfoBuilder::from_info(info).ok_or_else(|| {
         TransformError::invalid(format!("transformations only support arrays, found {info}"))
     })
 }
 
 pub fn dims(info: &VarInfo) -> TransformResult<Vec<usize>> {
-    Ok(fixed_dims(&array(info)?)?)
+    Ok(fixed_dims(&array(info)?)?.to_vec())
 }
 
 pub fn dtype(info: &VarInfo) -> TransformResult<DType> {
@@ -24,11 +24,15 @@ pub fn dtype(info: &VarInfo) -> TransformResult<DType> {
 }
 
 pub fn info(dims: impl IntoShape, dtype: DType) -> VarInfo {
-    VarInfo::new(ArrayInfo::new(dims, dtype))
+    VarInfo::new(ArrayInfoBuilder::new(dims, dtype))
 }
 
 /// Insert an axis of `size` at `axis`.
-pub fn with_axis(value: &VarInfo, axis: usize, size: usize) -> TransformResult<VarInfo> {
+pub fn with_axis(
+    value: &VarInfo,
+    axis: usize,
+    size: usize,
+) -> TransformResult<VarInfo> {
     let mut shape = dims(value)?;
     if axis > shape.len() {
         return Err(TransformError::invalid("axis out of range"));
@@ -38,7 +42,10 @@ pub fn with_axis(value: &VarInfo, axis: usize, size: usize) -> TransformResult<V
 }
 
 /// Remove `axis`, returning its size and the remaining metadata.
-pub fn without_axis(value: &VarInfo, axis: usize) -> TransformResult<(usize, VarInfo)> {
+pub fn without_axis(
+    value: &VarInfo,
+    axis: usize,
+) -> TransformResult<(usize, VarInfo)> {
     let mut shape = dims(value)?;
     if axis >= shape.len() {
         return Err(TransformError::invalid("axis out of range"));

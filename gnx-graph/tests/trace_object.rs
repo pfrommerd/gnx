@@ -1,4 +1,4 @@
-use gnx_base::{Array, ArrayInfo, ArrayRef, DType, Shape};
+use gnx_base::{Array, ArrayInfoBuilder, ArrayRef, DType, ShapeBuilder};
 use gnx_expr::{
     Capture, CellKey, CellTrace, HInstr, ObjectTracer, ObjectTracerRef, Trace, TraceContext,
     Tracer, TracerKey, VarInfo,
@@ -10,7 +10,7 @@ use gnx_graph::{
 };
 
 fn info() -> VarInfo {
-    VarInfo::new(ArrayInfo::new(Shape::fixed([4]), DType::F32))
+    VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([4]), DType::F32))
 }
 fn trace() -> Trace {
     Tracer::<Array>::placeholder(info()).into_trace_ref()

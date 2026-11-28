@@ -1,8 +1,9 @@
 use super::{invalid, unsupported};
 use gnx_base::ops::reduction::ReduceAddOperation;
 use gnx_expr::{Eqn, Expr, ExprBuilder, VarInfoRef};
+use gnx_math::AsShape;
 use gnx_math::{
-    ArrayInfo, ArrayInfoData, DType, Dim,
+    ArrayInfo, ArrayInfoBuilder, DType, Dim,
     ops::{
         BroadcastInDimOperation, OnesOperation, ReshapeOperation, TransposeOperation,
         ZerosOperation,
@@ -50,20 +51,19 @@ macro_rules! register_torch_lowering {
     };
 }
 
-pub(super) fn metadata(info: VarInfoRef<'_>) -> io::Result<ArrayInfo> {
-    info.downcast::<ArrayInfoData>()
-        .map(ArrayInfoData::to_native)
+pub(super) fn metadata(info: VarInfoRef<'_>) -> io::Result<ArrayInfoBuilder> {
+    info.downcast::<ArrayInfo>()
+        .map(ArrayInfo::to_native)
         .ok_or_else(|| unsupported("Torch requires array values"))
 }
 
-pub(super) fn layout(info: &ArrayInfo) -> io::Result<(Vec<i64>, Kind)> {
+pub(super) fn layout(info: &ArrayInfoBuilder) -> io::Result<(Vec<i64>, Kind)> {
     let dims = info
         .shape()
-        .dims()
         .iter()
         .map(|d| match d {
-            Dim::Fixed(n) => i64::try_from(*n).map_err(invalid),
-            Dim::Bounded { max, .. } => Ok(i64::from(*max)),
+            Dim::Fixed(n) => i64::try_from(n).map_err(invalid),
+            Dim::Bounded { max, .. } => Ok(i64::from(max)),
             _ => Err(unsupported("Torch requires fixed dimensions")),
         })
         .collect::<io::Result<_>>()?;
@@ -86,7 +86,7 @@ pub(super) fn layout(info: &ArrayInfo) -> io::Result<(Vec<i64>, Kind)> {
     Ok((dims, kind))
 }
 
-pub(super) fn check(t: &Tensor, info: &ArrayInfo, device: tch::Device) -> io::Result<()> {
+pub(super) fn check(t: &Tensor, info: &ArrayInfoBuilder, device: tch::Device) -> io::Result<()> {
     let (dims, kind) = layout(info)?;
     if t.device() != device || t.size() != dims || t.f_kind().map_err(io::Error::other)? != kind {
         return Err(invalid(format!(
@@ -144,7 +144,7 @@ fn emit_results(body: Expr<'_>, inputs: &[Tensor]) -> io::Result<Vec<Tensor>> {
         let u32_input = eqn.inputs().iter().any(|v| unsigned.contains(v));
         let u32_output = eqn.outputs().any(|p| {
             p.info_ref()
-                .downcast::<ArrayInfoData>()
+                .downcast::<ArrayInfo>()
                 .is_some_and(|a| a.dtype() == DType::U32)
         });
         let results = if (u32_input || u32_output)
@@ -173,7 +173,8 @@ fn emit_results(body: Expr<'_>, inputs: &[Tensor]) -> io::Result<Vec<Tensor>> {
                     && matches!(
                         op.get().name(),
                         // Int32 addition preserves the same low 32 bits for U32 counters.
-                        "add" | "zeros"
+                        "add"
+                            | "zeros"
                             | "ones"
                             | "constant"
                             | "reshape"
@@ -239,9 +240,7 @@ pub(super) fn trace(expr: Expr<'_>, device: tch::Device, joint: bool) -> io::Res
             )
             .build()
             .map_err(invalid)?;
-            let body = gnx_base::pass::dce(body.view())
-                .build()
-                .map_err(invalid)?;
+            let body = gnx_base::pass::dce(body.view()).build().map_err(invalid)?;
             let mut error = None;
             let module = CModule::create_by_tracing("Gnx", "forward", &examples, &mut |inputs| {
                 match emit_results(body.view(), inputs) {

@@ -1,11 +1,12 @@
 //! Pure SSA annotations for mapping array dimensions onto named mesh axes.
 
+use gnx_base::AsShape;
 use std::collections::HashSet;
 use std::fmt;
 
 use gnx_expr::{Eqn, Invocation, LoweringError, Op, OpRef, Operation};
 
-use gnx_base::{Array, ArrayInfo};
+use gnx_base::{Array, ArrayInfoBuilder};
 
 /// Builds a `shard::constraint`, stored as a [`Constraint`].
 #[derive(rkyv::Archive, rkyv::Serialize)]
@@ -70,7 +71,7 @@ impl Sharding {
     }
 
     pub fn from_op(op: &Op, rank: usize) -> Result<Self> {
-        Self::from_operation(op.get(), rank)
+        Self::from_operation(op.as_ref(), rank)
     }
 
     /// Like [`Sharding::from_op`], for an operation read from an expression.
@@ -102,11 +103,11 @@ fn check(eqn: Eqn<'_>) -> Result<()> {
     let (Some(output), None) = (outputs.next(), outputs.next()) else {
         return Err(signature());
     };
-    let info = ArrayInfo::from_info(&output.info_ref().to_owned()).ok_or_else(signature)?;
+    let info = ArrayInfoBuilder::from_info(&output.info_ref().to_owned()).ok_or_else(signature)?;
     if eqn.inputs().len() != 1 || eqn.subexprs().len() != 0 {
         return Err(signature());
     }
-    Sharding::from_op_ref(eqn.op(), info.shape().dims().len())?;
+    Sharding::from_op_ref(eqn.op(), info.shape().rank())?;
     Ok(())
 }
 
@@ -137,7 +138,7 @@ pub fn replicate_op() -> Op {
 }
 
 pub fn constrain(array: &Array, spec: Sharding) -> Result<Array> {
-    if spec.axes().len() != array.shape().dims().len() {
+    if spec.axes().len() != array.shape().rank() {
         return Err(signature());
     }
     Ok(annotate(array, constraint_op(spec)))

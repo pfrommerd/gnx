@@ -6,20 +6,21 @@ use crate::{
 use crate::{InitializeWith, LinearInit, Model, ModelConfig, RmsNormInit, Rngs};
 use gnx_graph::Graph;
 use gnx_io::{Deserialize, Serialize};
+use gnx_math::AsShape;
 use gnx_math::{
     Array, DType, Dim, lax,
     ops::bounded::{axis_length, pad_to_bound},
 };
 
 fn lane(x: &Array) -> Array {
-    let shape = dims(x);
+    let shape = x.dims();
     assert_eq!(shape[0], 1, "map cached attention over sequences");
     x.reshape(&shape[1..])
 }
 
 fn singleton_batch(x: &Array) -> Array {
     let mut shape = vec![1];
-    shape.extend(dims(x));
+    shape.extend(x.dims());
     x.reshape(shape)
 }
 
@@ -68,8 +69,8 @@ impl Rotary {
     }
     /// Like `apply`, with a scalar start position supplied by the traced computation.
     pub fn apply_at(&self, x: &Array, position: &Array, interleaved: bool) -> Array {
-        assert!(position.shape().dims().is_empty());
-        let [b, t, h, d] = dims(x).try_into().expect("rotary expects rank four");
+        assert!(position.shape().rank() == 0);
+        let [b, t, h, d] = x.dims().try_into().expect("rotary expects rank four");
         assert!(d > 0 && d % 2 == 0 && self.theta > 1. && self.factor >= 1.);
         let half = d / 2;
         let f = work(x.dtype());
@@ -117,12 +118,11 @@ pub fn scaled_dot_product_attention(
 ) -> Array {
     let ks = k.shape();
     let vs = v.shape();
-    assert_eq!(ks.dims()[1], vs.dims()[1], "K/V time axes must agree");
-    if matches!(ks.dims()[1], Dim::Bounded { .. }) {
+    assert_eq!(ks.dim(1), vs.dim(1), "K/V time axes must agree");
+    if matches!(ks.dim(1), Dim::Bounded { .. }) {
         for shape in [&ks, &vs] {
             assert!(
                 shape
-                    .dims()
                     .iter()
                     .enumerate()
                     .all(|(i, d)| i == 1 || matches!(d, Dim::Fixed(_))),
@@ -155,9 +155,9 @@ fn attention(
     len: Option<&Array>,
     padding: Option<&Array>,
 ) -> Array {
-    let [b, t, h, d] = dims(q).try_into().expect("rank four queries");
-    let [bk, s, kv, dk] = dims(k).try_into().expect("rank four keys");
-    let [bv, sv, hv, dv] = dims(v).try_into().expect("rank four values");
+    let [b, t, h, d] = q.dims().try_into().expect("rank four queries");
+    let [bk, s, kv, dk] = k.dims().try_into().expect("rank four keys");
+    let [bv, sv, hv, dv] = v.dims().try_into().expect("rank four values");
     assert_eq!((b, s, kv), (bv, sv, hv));
     assert!(b == bk && dk == d && kv > 0 && h % kv == 0 && s > 0);
     let g = h / kv;
@@ -178,7 +178,7 @@ fn attention(
     let logits = dot(&q, &k.astype(f), 4, 3) * scale;
     let shape = [b, kv, t, g, s];
     let mut keep = padding.map(|p| {
-        assert_eq!(dims(p), [b, s]);
+        assert_eq!(p.dims(), [b, s]);
         assert_eq!(p.dtype(), DType::Bool);
         p.clone()
     });
@@ -388,7 +388,7 @@ impl GroupedQueryAttention {
         cache: Option<&KVCache>,
         mask: Option<&Array>,
     ) -> Array {
-        let [b, t, _] = dims(x).try_into().expect("expected [batch,time,hidden]");
+        let [b, t, _] = x.dims().try_into().expect("expected [batch,time,hidden]");
         let proj = |p: &Linear, h| p.forward(x.clone()).reshape([b, t, h, self.head_dim]);
         let rot = |z: Array, n: &[RmsNorm]| {
             self.rotary.apply_at(
@@ -592,7 +592,7 @@ impl LatentAttention {
         cache: Option<&KVCache>,
         mask: Option<&Array>,
     ) -> Array {
-        let [b, t, _] = dims(x).try_into().expect("expected [batch,time,hidden]");
+        let [b, t, _] = x.dims().try_into().expect("expected [batch,time,hidden]");
         let h = self.heads;
         let q = self
             .query
@@ -625,7 +625,7 @@ impl LatentAttention {
             }
             None => (latent, pe, None),
         };
-        let s = dims(&latent)[1];
+        let s = latent.dims()[1];
         let kv = self
             .kv_up
             .forward(latent)

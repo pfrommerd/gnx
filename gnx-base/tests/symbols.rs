@@ -53,7 +53,9 @@ impl Info for Dim {
     fn remap_symbols(&self, f: &mut dyn FnMut(Symbol) -> Symbol) -> Option<VarInfo> {
         Some(dim(f(self.0)))
     }
-    fn display(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+}
+impl std::fmt::Display for Dim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "dim({})", self.0)
     }
 }

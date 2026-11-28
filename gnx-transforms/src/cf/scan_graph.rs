@@ -5,6 +5,7 @@ use crate::on_axis;
 use crate::spec::output_axes;
 use crate::traced::{Leaves, trace_region, value};
 use crate::{TransformError, TransformResult, util};
+use gnx_base::AsShape;
 use gnx_expr::{Invocation, ObjectTracer, Trace};
 use gnx_graph::{All, Graph, GraphEq};
 
@@ -99,7 +100,7 @@ impl<F, I: AxisType, O: AxisType> GraphScan<F, I, O> {
             let out = output_axes::<O>(&self.outputs, &y, &yl.paths)?;
             for ((y, axis), path) in yl.objects.iter().zip(&out).zip(&yl.paths) {
                 let y = value(y, "a scan result")?;
-                if *axis > util::array(y.info())?.shape().dims().len() {
+                if *axis > util::array(y.info())?.shape().rank() {
                     return Err(crate::spec::at_path(
                         "out_axes",
                         path,
@@ -130,18 +131,18 @@ impl<F, I: AxisType, O: AxisType> GraphScan<F, I, O> {
 
 fn move_axis(trace: Trace, from: usize, to: usize) -> TransformResult<Trace> {
     let array = util::array(trace.info())?;
-    let shape = array.shape().dims();
-    if from >= shape.len() || to >= shape.len() {
+    let shape = array.shape();
+    if from >= shape.rank() || to >= shape.rank() {
         return Err(TransformError::invalid("scan axis out of range"));
     }
     if from == to {
         return Ok(trace);
     }
-    let mut perm: Vec<_> = (0..shape.len()).collect();
+    let mut perm: Vec<_> = (0..shape.rank()).collect();
     perm.remove(from);
     perm.insert(to, from);
-    let shape: gnx_base::Shape = perm.iter().map(|&i| shape[i]).collect();
-    let info = gnx_expr::VarInfo::new(gnx_base::ArrayInfo::new(shape, array.dtype()));
+    let shape: gnx_base::ShapeBuilder = perm.iter().map(|&i| shape.dim(i)).collect();
+    let info = gnx_expr::VarInfo::new(gnx_base::ArrayInfoBuilder::new(shape, array.dtype()));
     Ok(Invocation::invoke(
         gnx_base::ops::transpose_op(&perm),
         vec![],

@@ -2,7 +2,7 @@ mod support;
 use gnx_base::pass::Builder;
 use gnx_expr::VarInfo;
 use gnx_math::{
-    ArrayInfo, DType, Shape,
+    ArrayInfoBuilder, DType, ShapeBuilder,
     ops::{add_op, elementwise, linalg::lu_pivots_to_permutation},
 };
 use gnx_torch::TorchDevice;
@@ -10,7 +10,10 @@ use gnx_transforms::cf::{cond_op, switch_op, while_op};
 use tch::Tensor;
 
 fn info(shape: &[usize], k: DType) -> VarInfo {
-    VarInfo::new(ArrayInfo::new(Shape::fixed(shape.iter().copied()), k))
+    VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed(shape.iter().copied()),
+        k,
+    ))
 }
 #[test]
 fn reloaded_cond_executes_only_the_selected_branch() {

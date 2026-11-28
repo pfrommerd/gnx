@@ -7,7 +7,7 @@ use std::{
 };
 
 use super::*;
-use crate::Shape;
+use crate::ShapeBuilder;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(C)]
@@ -105,7 +105,7 @@ impl DlpackTensor {
         self,
         location: MemoryLocation,
         allocation: Option<AllocationRef>,
-    ) -> io::Result<DataHandle> {
+    ) -> io::Result<ArrayHandle> {
         // SAFETY: guaranteed by the constructor and the caller.
         let t = unsafe {
             match self.abi {
@@ -171,7 +171,7 @@ impl DlpackTensor {
             byte_order: ByteOrder::NATIVE,
         };
         // SAFETY: the caller attests readiness, immutability and the validity of the affine view.
-        let info = ArrayInfo::new(Shape::fixed(dims), dtype);
+        let info = ArrayInfoBuilder::new(ShapeBuilder::fixed(dims), dtype);
         let view = unsafe {
             MemoryView::new(
                 info.clone(),
@@ -183,7 +183,7 @@ impl DlpackTensor {
                 Lease::on_drop(move || drop(self)),
             )
         }?;
-        DataHandle::single(info, location, ShardStorage::Local { view, allocation })
+        ArrayHandle::single(info, location, ShardStorage::Local { view, allocation })
     }
 }
 
@@ -195,11 +195,11 @@ impl Drop for DlpackTensor {
 }
 
 pub struct DlpackSource {
-    source: DataHandle,
+    source: ArrayHandle,
     device: DlpackDevice,
 }
 
-impl DataHandle {
+impl ArrayHandle {
     pub fn into_dlpack(self) -> Result<DlpackSource, Self> {
         match self.single_shard().and_then(|s| match &s.storage {
             ShardStorage::Host(_) if ByteOrder::NATIVE == ByteOrder::Little => {

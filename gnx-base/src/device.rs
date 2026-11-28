@@ -3,7 +3,7 @@ use std::{future::Future, io, sync::Arc};
 
 use gnx_expr::{RootExpr, Value};
 
-use crate::buffer::{DataHandle, HostBuffer, TransferPolicy};
+use crate::buffer::{ArrayHandle, LocalArray, TransferPolicy};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ExecOpts {
@@ -13,15 +13,17 @@ pub struct ExecOpts {
 pub trait Device: Send + Sync {
     type Outputs: IntoIterator<Item = Value>;
 
-    /// Make storage available to this device, respecting the caller's copy policy.
-    fn upload(
-        &self,
-        data: &DataHandle,
-        policy: TransferPolicy,
-    ) -> impl Future<Output = io::Result<DataHandle>> + Send;
+    /// Put a local array on this device, permitting a copy when necessary.
+    fn put(&self, local: &LocalArray) -> impl Future<Output = io::Result<ArrayHandle>> + Send {
+        self.put_with(local, TransferPolicy::AllowCopy)
+    }
 
-    /// Return packed host storage whose bytes are ready to read.
-    fn download(&self, data: &DataHandle) -> impl Future<Output = io::Result<HostBuffer>> + Send;
+    /// Put a local array on this device under an explicit copy policy.
+    fn put_with(
+        &self,
+        local: &LocalArray,
+        policy: TransferPolicy,
+    ) -> impl Future<Output = io::Result<ArrayHandle>> + Send;
 
     /// Execute a lowered expression. Arguments are captures followed by explicit
     /// inputs; results follow `Expr::outputs()` order, including forwarded parameters.

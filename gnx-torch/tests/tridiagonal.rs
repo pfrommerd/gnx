@@ -1,7 +1,7 @@
 mod support;
 use gnx_base::pass::Builder;
 use gnx_expr::VarInfo;
-use gnx_math::{ArrayInfo, DType, Shape, ops::linalg::tridiagonal};
+use gnx_math::{ArrayInfoBuilder, DType, ShapeBuilder, ops::linalg::tridiagonal};
 use gnx_torch::TorchDevice;
 use tch::{CModule, Kind, Tensor};
 
@@ -14,8 +14,12 @@ fn compile(dims: &[usize], dtype: DType, lower: bool) -> Vec<CModule> {
     let vector = &dims[..dims.len() - 1];
     let mut off = vector.to_vec();
     *off.last_mut().unwrap() = dims[dims.len() - 1].saturating_sub(1);
-    let ty =
-        |dims: &[usize], k| VarInfo::new(ArrayInfo::new(Shape::fixed(dims.iter().copied()), k));
+    let ty = |dims: &[usize], k| {
+        VarInfo::new(ArrayInfoBuilder::new(
+            ShapeBuilder::fixed(dims.iter().copied()),
+            k,
+        ))
+    };
     let mut b = Builder::new();
     let x = b.input(ty(dims, dtype));
     let out = b.emit(

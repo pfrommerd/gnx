@@ -1,9 +1,7 @@
 //! Fixed-shape helpers shared by the layers.
+use gnx_math::AsShape;
 use gnx_math::{Array, DType, lax};
 
-pub(crate) fn dims(x: &Array) -> Vec<usize> {
-    x.fixed_dims().expect("layer requires fixed dimensions")
-}
 pub(crate) fn work(t: DType) -> DType {
     match t {
         DType::BF16 | DType::F16 | DType::F32 => DType::F32,
@@ -15,7 +13,7 @@ pub(crate) fn constant(v: f64, shape: impl gnx_math::IntoShape, t: DType) -> Arr
     lax::broadcast_in_dim(&lax::scalar(v, t), shape, &[])
 }
 pub(crate) fn sum_keep(x: &Array, axes: &[usize]) -> Array {
-    let mut d = dims(x);
+    let mut d = x.dims().to_vec();
     for &i in axes {
         d[i] = 1;
     }
@@ -28,7 +26,7 @@ pub(crate) fn project(x: &Array, w: &Array) -> Array {
         lax::DotDimensions {
             lhs_batch: vec![],
             rhs_batch: vec![],
-            lhs_contracting: vec![dims(x).len() - 1],
+            lhs_contracting: vec![x.shape().rank() - 1],
             rhs_contracting: vec![1],
         },
     )

@@ -124,10 +124,10 @@ impl ExecutionBoundary {
             let expected = param.info_ref();
             let actual = value.to_info();
             if !param.info().symbols().is_empty()
-                && let Some(formal) = expected.downcast::<crate::ArrayInfoData>()
+                && let Some(formal) = expected.downcast::<crate::ArrayInfo>()
             {
                 let formal = formal.to_native();
-                let actual = crate::ArrayInfo::from_info(&actual).ok_or_else(|| {
+                let actual = crate::ArrayInfoBuilder::from_info(&actual).ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "bounded parameter requires an array",
@@ -157,7 +157,7 @@ impl ExecutionBoundary {
     pub fn witness_arguments<'a>(
         &'a self,
         sizes: &'a BoundSizes,
-    ) -> impl Iterator<Item = io::Result<crate::DataHandle>> + 'a {
+    ) -> impl Iterator<Item = io::Result<crate::ArrayHandle>> + 'a {
         self.witnesses.iter().map(move |&s| sizes.scalar(s))
     }
 

@@ -6,7 +6,7 @@ use gnx::{
     half::{bf16, f16},
     lax, map, np,
 };
-use gnx_base::Device as _;
+use gnx_base::AsShape;
 use gnx_math::{ExecOpts, TransferPolicy};
 use gnx_xla::XlaDevice;
 fn device() -> XlaDevice {
@@ -20,16 +20,13 @@ fn read(d: &XlaDevice, x: Array) -> Vec<u8> {
         },
     ))
     .unwrap();
-    block_on(d.download(x.data().unwrap()))
-        .unwrap()
-        .bytes()
-        .to_vec()
+    block_on(x.fetch()).unwrap().bytes().to_vec()
 }
 #[test]
 fn scalar_types_and_bits() {
     let d = device();
     let check = |x: Array, t: DType, expected: &[u8]| {
-        assert!(x.shape().dims().is_empty());
+        assert!(x.shape().rank() == 0);
         assert_eq!(x.dtype(), t);
         assert_eq!(read(&d, x), expected);
     };

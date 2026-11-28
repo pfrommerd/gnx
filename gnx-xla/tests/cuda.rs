@@ -8,7 +8,8 @@ fn cuda_device_transfers_evaluates_and_reuses_buffers() -> Result<(), Box<dyn st
     use futures_executor::block_on;
     use gnx::{Array, Eval, ExecOpts};
     use gnx_math::{
-        ArrayInfo, DType, DataHandle, HostBuffer, MemoryLocation, Shape, TransferPolicy,
+        ArrayHandle, ArrayInfoBuilder, DType, LocalArray, MemoryLocation, ShapeBuilder,
+        TransferPolicy,
     };
     use gnx_xla::XlaDevice;
 
@@ -20,17 +21,17 @@ fn cuda_device_transfers_evaluates_and_reuses_buffers() -> Result<(), Box<dyn st
         XlaDevice::cuda(0, gnx_base::cache::Cache::in_memory())?.id()
     );
     let bytes = [2i32, -3, 7].map(i32::to_le_bytes).concat();
-    let host = DataHandle::new(HostBuffer::copy_from_slice(
-        ArrayInfo::new(Shape::fixed([3]), DType::I32),
+    let host = LocalArray::copy_from_slice(
+        ArrayInfoBuilder::new(ShapeBuilder::fixed([3]), DType::I32),
         &bytes,
-    )?);
+    )?;
     assert_eq!(
-        block_on(gpu.upload(&host, TransferPolicy::RequireZeroCopy))
+        block_on(gpu.put_with(&host, TransferPolicy::RequireZeroCopy))
             .unwrap_err()
             .kind(),
         std::io::ErrorKind::Unsupported
     );
-    let arr = Array::from_data(host);
+    let arr = Array::from_data(ArrayHandle::new(host));
     let square = &arr * &arr;
     block_on(gpu.eval(
         &square,
@@ -46,7 +47,7 @@ fn cuda_device_transfers_evaluates_and_reuses_buffers() -> Result<(), Box<dyn st
         matches!(&data.shards()[0].location, MemoryLocation::Device { device, .. } if device == &gpu.id())
     );
     assert_eq!(
-        block_on(gpu.download(data))?.bytes(),
+        block_on(data.fetch())?.bytes(),
         [8i32, 18, 98].map(i32::to_le_bytes).concat()
     );
     Ok(())

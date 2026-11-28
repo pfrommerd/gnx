@@ -9,8 +9,7 @@ use gnx_base::pass::{
     Builder, CheckSupported, Dce, Pass, PassError, Pipeline, PipelineError, dce, rewrite,
 };
 use gnx_expr::{
-    EqnSource, ExprBuilder, Op, Operation, RootExpr, SubExprBuilder, VarInfo, VarScope, dialect,
-    register_op_interface,
+    EqnSource, ExprBuilder, Op, Operation, RootExpr, SubExprBuilder, VarInfo, VarScope, dialect, register_op_interface,
 };
 use rkyv::{Archive, Portable, Serialize};
 

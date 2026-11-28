@@ -41,26 +41,26 @@ fn load_attention_layout_from_json() {
         assert!(!b.weight.value().tracer().trace_ref().is_placeholder());
         assert!(a.bias.is_none());
     }
-    assert_eq!(empty.key.weight.value().fixed_dims().unwrap(), [4, 8]);
+    assert_eq!(empty.key.weight.value().dims(), [4, 8]);
     assert_eq!(empty.query_norm.len(), 1);
     assert_eq!(empty.key_norm[0].eps, 1e-5);
 }
 
 #[test]
 fn nested_initializer_accepts_distinct_capturing_closures() {
-    use gnx_math::{Array, Shape, lax};
+    use gnx_math::{Array, ShapeBuilder, lax};
     use std::cell::Cell;
 
     let calls = Cell::new(0);
     let gate = LinearInit {
-        weight: |key: &Array, shape: Shape, dtype: DType| {
+        weight: |key: &Array, shape: ShapeBuilder, dtype: DType| {
             calls.set(calls.get() + 1);
             assert!(key.dtype().is_key());
-            assert_eq!(shape, Shape::fixed([6, 4]));
+            assert_eq!(shape, ShapeBuilder::fixed([6, 4]));
             assert_eq!(dtype, DType::F32);
             lax::zeros(shape, dtype)
         },
-        bias: |_: &Array, _: Shape, _: DType| -> Array {
+        bias: |_: &Array, _: ShapeBuilder, _: DType| -> Array {
             panic!("bias-free projections must skip the bias initializer")
         },
     };
@@ -111,5 +111,5 @@ fn empty_batch_norm_keeps_accumulation_precision() {
     });
     assert_eq!(layer.scale.value().dtype(), DType::F16);
     assert_eq!(layer.running_var.get().dtype(), DType::F32);
-    assert_eq!(layer.running_mean.get().fixed_dims().unwrap(), [3]);
+    assert_eq!(layer.running_mean.get().dims(), [3]);
 }

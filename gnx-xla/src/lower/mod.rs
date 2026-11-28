@@ -1,3 +1,4 @@
+use gnx_base::AsShape;
 mod contraction;
 mod elementwise;
 mod indexing;
@@ -14,7 +15,7 @@ use gnx_math::ops::{
     AddOperation, BroadcastInDimOperation, EyeOperation, MulOperation, OnesOperation,
     ReshapeOperation, RevOperation, SelectOperation, TransposeOperation, ZerosOperation,
 };
-use gnx_math::{ArrayInfo, ArrayInfoData, DType, Dim};
+use gnx_math::{ArrayInfo, ArrayInfoBuilder, DType, Dim};
 use gnx_transforms::ad::StopGradientOperation;
 use gnx_transforms::cf::{
     CallOperation, CondOperation, ScanOperation, SwitchOperation, WhileOperation,
@@ -67,19 +68,18 @@ impl LoweringContext<'_> {
     }
 }
 
-pub(super) fn metadata(info: VarInfoRef<'_>) -> io::Result<ArrayInfo> {
-    info.downcast::<ArrayInfoData>()
-        .map(ArrayInfoData::to_native)
+pub(super) fn metadata(info: VarInfoRef<'_>) -> io::Result<ArrayInfoBuilder> {
+    info.downcast::<ArrayInfo>()
+        .map(ArrayInfo::to_native)
         .ok_or_else(|| unsupported("XLA only supports array values"))
 }
 
-pub(super) fn dimensions(info: &ArrayInfo) -> io::Result<Vec<i64>> {
+pub(super) fn dimensions(info: &ArrayInfoBuilder) -> io::Result<Vec<i64>> {
     info.shape()
-        .dims()
         .iter()
         .map(|dim| match dim {
-            Dim::Bounded { max, .. } => Ok(i64::from(*max)),
-            Dim::Fixed(n) => i64::try_from(*n).map_err(|_| invalid("XLA dimension overflow")),
+            Dim::Bounded { max, .. } => Ok(i64::from(max)),
+            Dim::Fixed(n) => i64::try_from(n).map_err(|_| invalid("XLA dimension overflow")),
             _ => Err(unsupported("XLA requires fixed dimensions")),
         })
         .collect()
@@ -109,7 +109,7 @@ pub(super) fn element(dtype: DType) -> ElementType {
     }
 }
 
-pub(super) fn shape(info: &ArrayInfo) -> io::Result<Shape> {
+pub(super) fn shape(info: &ArrayInfoBuilder) -> io::Result<Shape> {
     Ok(Shape::array_with_type(
         element(info.dtype()),
         dimensions(&info)?,
@@ -196,7 +196,7 @@ fn lower_body(
         .collect())
 }
 
-fn check_shape(value: &XlaOp, info: &ArrayInfo) -> io::Result<()> {
+fn check_shape(value: &XlaOp, info: &ArrayInfoBuilder) -> io::Result<()> {
     if native(value.shape())? != shape(info)? {
         return Err(invalid("XLA lowering changed array shape or dtype"));
     }
@@ -207,7 +207,7 @@ fn is_pred(op: &XlaOp) -> io::Result<bool> {
     Ok(native(op.ty())? == xla::PrimitiveType::Pred)
 }
 
-fn result_info(eqn: Eqn<'_>) -> io::Result<ArrayInfo> {
+fn result_info(eqn: Eqn<'_>) -> io::Result<ArrayInfoBuilder> {
     let mut outputs = eqn.outputs();
     match (outputs.next(), outputs.next()) {
         (Some(output), None) => metadata(output.info_ref()),
@@ -410,7 +410,7 @@ fn local_sharding(eqn: Eqn<'_>, inputs: &[XlaOp]) -> io::Result<Vec<XlaOp>> {
     let (Some(output), None) = (outputs.next(), outputs.next()) else {
         return Err(invalid("sharding annotation result arity"));
     };
-    let rank = metadata(output.info_ref())?.shape().dims().len();
+    let rank = metadata(output.info_ref())?.shape().rank();
     let spec = gnx_math::shard::Sharding::from_op_ref(eqn.op(), rank).map_err(io::Error::other)?;
     if !spec.is_replicated() {
         return Err(unsupported(

@@ -1,13 +1,17 @@
 mod support;
 use gnx_base::pass::Builder;
 use gnx_expr::VarInfo;
-use gnx_math::{ArrayInfo, DType, Shape, ops::linalg::eig};
+use gnx_math::{ArrayInfoBuilder, DType, ShapeBuilder, ops::linalg::eig};
 use gnx_torch::TorchDevice;
 use tch::{CModule, Kind, Tensor};
 
 fn compiled(shape: &[usize], dtype: DType, left: bool, right: bool) -> Vec<CModule> {
-    let ty =
-        |dims: &[usize], k| VarInfo::new(ArrayInfo::new(Shape::fixed(dims.iter().copied()), k));
+    let ty = |dims: &[usize], k| {
+        VarInfo::new(ArrayInfoBuilder::new(
+            ShapeBuilder::fixed(dims.iter().copied()),
+            k,
+        ))
+    };
     let complex = match dtype {
         DType::F32 | DType::C64 => DType::C64,
         _ => DType::C128,

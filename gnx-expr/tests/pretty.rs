@@ -1,6 +1,5 @@
 use gnx_expr::{
-    BuildError, EqnSource, ExprBuilder, HInstr, Kind, Operation, Var, VarInfo, VarScope, dialect,
-    expr, hexpr,
+    BuildError, EqnSource, ExprBuilder, HInstr, Kind, Operation, Var, VarInfo, VarScope, dialect, expr, hexpr,
 };
 use rkyv::{Archive, Portable, Serialize};
 

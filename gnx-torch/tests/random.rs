@@ -2,7 +2,6 @@ use gnx::{
     Array, Callable, Eval, jit,
     random::{self, Algorithm::*},
 };
-use gnx_base::Device as _;
 use gnx_math::{DType, ExecOpts, TransferPolicy};
 use gnx_torch::TorchDevice;
 
@@ -17,7 +16,7 @@ fn torch_key_vectors_and_high_unsigned_words() {
             },
         ))
         .unwrap();
-        futures_executor::block_on(device.download(x.data().unwrap()))
+        futures_executor::block_on(x.fetch())
             .unwrap()
             .bytes()
             .to_vec()

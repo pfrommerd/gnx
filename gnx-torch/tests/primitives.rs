@@ -1,14 +1,17 @@
 use gnx_base::pass::Builder;
 use gnx_expr::{Op, VarInfo};
 use gnx_math::{
-    ArrayInfo, DType, Shape,
+    ArrayInfoBuilder, DType, ShapeBuilder,
     ops::{bitwise, contraction::*, elementwise as ew, fft::*, indexing, shape, special},
 };
 use gnx_torch::TorchDevice;
 use tch::{Kind, Tensor};
 
 fn ty(k: DType, dims: &[usize]) -> VarInfo {
-    VarInfo::new(ArrayInfo::new(Shape::fixed(dims.iter().copied()), k))
+    VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed(dims.iter().copied()),
+        k,
+    ))
 }
 fn program(op: Op, args: &[VarInfo], out: VarInfo) -> gnx_torch::TorchExecutable {
     let mut b = Builder::new();

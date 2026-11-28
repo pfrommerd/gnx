@@ -39,7 +39,7 @@ fn conditioned_and_register_token_paths_preserve_the_patch_grid() {
             } else {
                 &[2, 9, 5]
             };
-            assert_eq!(tokens.fixed_dims().unwrap(), shape);
+            assert_eq!(tokens.dims(), shape);
             let out = dec.forward(
                 if manifold.is_none() {
                     spherify(&tokens)
@@ -49,7 +49,7 @@ fn conditioned_and_register_token_paths_preserve_the_patch_grid() {
                 None,
             );
             assert_eq!(out.dtype(), DType::BF16);
-            assert_eq!(out.fixed_dims().unwrap(), [2, 3, 6, 6]);
+            assert_eq!(out.dims(), [2, 3, 6, 6]);
         }
     }
 }

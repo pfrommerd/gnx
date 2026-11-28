@@ -1,7 +1,8 @@
 //! Axis reductions used by array operations and transform rules.
 
+use crate::AsShape;
 use crate::pass::Builder;
-use crate::{ArrayInfo, Shape, fixed_dims};
+use crate::{ArrayInfo, ArrayInfoBuilder, ShapeBuilder};
 use gnx_expr::{Eqn, Expr, ExprHandle, Op, SubExprBuilder, Var, VarInfo};
 use rkyv::{Archive, Serialize};
 
@@ -58,8 +59,8 @@ array_operation!(
 );
 
 #[doc(hidden)]
-pub fn array(info: &VarInfo) -> Result<ArrayInfo> {
-    ArrayInfo::from_info(info).ok_or_else(|| signature("reduction values must be arrays"))
+pub fn array(info: &VarInfo) -> Result<ArrayInfoBuilder> {
+    ArrayInfoBuilder::from_info(info).ok_or_else(|| signature("reduction values must be arrays"))
 }
 
 #[doc(hidden)]
@@ -84,7 +85,7 @@ pub fn check_region(eqn: Eqn<'_>) -> Result<usize> {
         dtypes.push(result.dtype());
     }
     check_reducer(region.expr(), &dtypes)?;
-    Ok(output.shape().dims().len())
+    Ok(output.shape().rank())
 }
 
 fn check_reducer(reducer: Expr<'_>, dtypes: &[crate::DType]) -> Result<()> {
@@ -97,7 +98,7 @@ fn check_reducer(reducer: Expr<'_>, dtypes: &[crate::DType]) -> Result<()> {
     }
     let inputs: Vec<_> = reducer.inputs().collect();
     for (i, &dtype) in dtypes.iter().enumerate() {
-        let scalar = VarInfo::new(ArrayInfo::new(Shape::fixed([]), dtype));
+        let scalar = VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([]), dtype));
         if inputs[i].info_ref() != scalar
             || inputs[i + count].info_ref() != scalar
             || reducer
@@ -161,15 +162,16 @@ pub fn emit(
         return Err(signature("reduction needs one identity per operand"));
     }
     let input = array(builder.info(*first))?;
-    let dims = fixed_dims(&input).map_err(|_| signature("reduction requires fixed dimensions"))?;
-    let shape = Shape::fixed(result_shape(&dims)?);
+    let dims =
+        crate::fixed_dims(&input).map_err(|_| signature("reduction requires fixed dimensions"))?;
+    let shape = ShapeBuilder::fixed(result_shape(&dims)?);
     let mut results = Vec::with_capacity(operands.len());
     let mut dtypes = Vec::with_capacity(operands.len());
     for (&operand, &init) in operands.iter().zip(initial) {
         let operand = array(builder.info(operand))?;
         let init = array(builder.info(init))?;
         if operand.shape() != input.shape()
-            || !init.shape().dims().is_empty()
+            || init.shape().rank() != 0
             || init.dtype() != operand.dtype()
         {
             return Err(signature(
@@ -177,7 +179,10 @@ pub fn emit(
             ));
         }
         dtypes.push(operand.dtype());
-        results.push(VarInfo::new(ArrayInfo::new(shape.clone(), operand.dtype())));
+        results.push(VarInfo::new(ArrayInfoBuilder::new(
+            shape.clone(),
+            operand.dtype(),
+        )));
     }
     let inputs: Vec<_> = operands.iter().chain(initial).copied().collect();
     check_reducer(reducer.view(), &dtypes)?;
@@ -193,9 +198,13 @@ pub fn reduce_add_op(axes: &[usize]) -> Op {
 
 /// Emit a sum for transform rules.
 pub fn reduce_add(builder: &mut Builder, operand: Var, axes: &[usize]) -> Result<Var> {
-    let input = array(builder.info(operand))?;
-    let dims = fixed_dims(&input).map_err(|_| signature("reduction requires fixed dimensions"))?;
-    let shape = Shape::fixed(reduced_shape(&dims, axes)?);
-    let result = VarInfo::new(ArrayInfo::new(shape, input.dtype()));
+    let input = ArrayInfo::from_info(builder.info(operand))
+        .ok_or_else(|| signature("reduction requires an array"))?;
+    let dims = input
+        .shape()
+        .try_dims()
+        .ok_or_else(|| signature("operation requires fixed dimensions"))?;
+    let shape = ShapeBuilder::fixed(reduced_shape(&dims, axes)?);
+    let result = VarInfo::new(ArrayInfoBuilder::new(shape, input.dtype()));
     Ok(builder.emit1(reduce_add_op(axes), &[operand], result))
 }

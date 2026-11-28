@@ -1,14 +1,14 @@
 use crate::util::impl_lifetime_free;
 use crate::*;
 
-use gnx_base::{Array, ArrayInfo, ArrayRef};
+use gnx_base::{Array, ArrayInfoBuilder, ArrayRef};
 use gnx_expr::trace::{CellTrace, CellTracer, Generic, ObjectTracer, Tracer};
 
 use super::trace::{cell_ref, into_cell_ref, into_value_ref, value_ref};
 use std::any::TypeId;
 
-impl_lifetime_free!(Array, ArrayRef, ArrayInfo, gnx_base::DType);
-impl_leaf!(ArrayInfo, gnx_base::DType);
+impl_lifetime_free!(Array, ArrayRef, ArrayInfoBuilder, gnx_base::DType);
+impl_leaf!(ArrayInfoBuilder, gnx_base::DType);
 
 impl Graph for Array {
     type Owned = Self;

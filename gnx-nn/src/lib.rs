@@ -25,11 +25,20 @@ pub use mlp::*;
 pub use norm::*;
 pub use rngs::*;
 
+use std::ops::Deref;
+
 /// A trainable array cell. Clones share the same parameter; scalar-loss
 /// gradients contain fresh cells independent of the model.
 #[derive(Clone, Graph, LifetimeFree, MaybeLeaf)]
 pub struct Param {
     value: ArrayRef,
+}
+
+impl Deref for Param {
+    type Target = ArrayRef;
+    fn deref(&self) -> &Self::Target {
+        &self.value
+    }
 }
 
 impl Param {

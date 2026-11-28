@@ -3,9 +3,10 @@ use crate::{Empty, Fill, InitializeWith, Initializer, Model, ModelConfig, Rngs};
 use crate::{Param, tensor::*};
 use gnx_graph::Graph;
 use gnx_io::{Deserialize, Serialize};
+use gnx_math::AsShape;
 use gnx_math::{Array, ArrayRef, DType, lax};
 fn mean(x: &Array, axes: &[usize]) -> Array {
-    let d = dims(x);
+    let d = x.dims();
     let n = axes.iter().map(|&a| d[a]).product::<usize>();
     assert!(n > 0);
     sum_keep(x, axes) * (1. / n as f64)
@@ -16,7 +17,7 @@ fn normalize(x: &Array, axes: &[usize], eps: f64, center: bool) -> Array {
     z * lax::rsqrt(&(var + eps))
 }
 fn input(x: &Array, p: &Param) -> Array {
-    assert_eq!(dims(x).last(), dims(&p.value()).first());
+    assert_eq!(x.dims().last(), p.dims().first());
     x.astype(work(x.dtype()))
 }
 #[derive(Clone, Graph)]
@@ -73,7 +74,7 @@ where
 impl RmsNorm {
     pub fn forward(&self, x: Array) -> Array {
         let z = input(&x, &self.scale);
-        let z = normalize(&z, &[dims(&z).len() - 1], self.eps, false);
+        let z = normalize(&z, &[z.shape().rank() - 1], self.eps, false);
         z.astype(x.dtype()) * self.scale.value()
     }
 }
@@ -136,7 +137,7 @@ where
 impl LayerNorm {
     pub fn forward(&self, x: Array) -> Array {
         let z = input(&x, &self.scale);
-        let z = normalize(&z, &[dims(&z).len() - 1], self.eps, true);
+        let z = normalize(&z, &[z.shape().rank() - 1], self.eps, true);
         z.astype(x.dtype()) * self.scale.value() + self.bias.value()
     }
 }
@@ -204,7 +205,7 @@ where
 impl GroupNorm {
     pub fn forward(&self, x: Array) -> Array {
         let z = input(&x, &self.scale);
-        let mut d = dims(&z);
+        let mut d = z.dims().to_vec();
         assert!(d.len() >= 2);
         let c = d.pop().unwrap();
         let mut axes = (1..d.len()).collect::<Vec<_>>();
@@ -300,7 +301,7 @@ impl BatchNorm {
     pub fn forward(&self, x: Array, training: bool) -> Array {
         let z = input(&x, &self.scale);
         let (m, v) = if training {
-            let d = dims(&z);
+            let d = z.dims();
             assert!(d.len() >= 2);
             let axes = (0..d.len() - 1).collect::<Vec<_>>();
             let m = mean(&z, &axes);

@@ -73,22 +73,24 @@ pub fn pad(padding: &[(i64, i64, usize)]) -> Op {
     })
 }
 
-use gnx_base::{ArrayInfo, DType, Shape, fixed_dims};
 use gnx_base::pass::Builder;
+use gnx_base::{ArrayInfoBuilder, DType, ShapeBuilder, fixed_dims};
 use gnx_expr::{Var, VarInfo};
 
 fn metadata(b: &Builder, operand: Var) -> Result<(Vec<usize>, DType)> {
-    let info =
-        ArrayInfo::from_info(b.info(operand)).ok_or_else(|| signature("expected array operand"))?;
+    let info = ArrayInfoBuilder::from_info(b.info(operand))
+        .ok_or_else(|| signature("expected array operand"))?;
     Ok((
-        fixed_dims(&info).map_err(|_| signature("operation requires fixed dimensions"))?,
+        fixed_dims(&info)
+            .map_err(|_| signature("operation requires fixed dimensions"))?
+            .to_vec(),
         info.dtype(),
     ))
 }
 
 fn info(dimensions: &[usize], dtype: DType) -> VarInfo {
-    VarInfo::new(ArrayInfo::new(
-        Shape::fixed(dimensions.iter().copied()),
+    VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed(dimensions.iter().copied()),
         dtype,
     ))
 }

@@ -1,7 +1,8 @@
 //! Explicit, lazy array primitives. Operands are borrowed and results are traced.
 //! Binary arithmetic requires matching shapes and dtypes; use [`crate::np`] for broadcasting.
 
-use crate::{Array, ArrayInfo, DType, Dim, IntoShape, Shape, ops};
+use crate::{Array, ArrayInfoBuilder, DType, Dim, IntoShape, ShapeBuilder, ops};
+use gnx_base::AsShape;
 use gnx_base::{
     invoke_array,
     ops::{signature, strictly_increasing},
@@ -50,27 +51,27 @@ pub fn add(x: &Array, y: &Array) -> Array {
 pub fn try_broadcast_in_dim(x: &Array, shape: impl IntoShape, axes: &[usize]) -> Result<Array> {
     let shape = shape.into_shape();
     let input = x.shape();
-    if axes.len() != input.dims().len() {
+    if axes.len() != input.rank() {
         return Err(signature("broadcast needs one output axis per input axis"));
     }
-    strictly_increasing(axes, shape.dims().len())?;
-    if input == shape {
+    strictly_increasing(axes, shape.rank())?;
+    if input == &shape {
         return Ok(x.clone());
     }
-    if !shape.dims().iter().all(|d| matches!(d, Dim::Fixed(_))) {
+    if shape.try_dims().is_none() {
         return Err(signature(
             "broadcasting to a different shape requires fixed output dimensions",
         ));
     }
-    for (dim, &axis) in input.dims().iter().zip(axes) {
-        if *dim != Dim::Fixed(1) && *dim != shape.dims()[axis] {
+    for (dim, &axis) in input.iter().zip(axes) {
+        if dim != Dim::Fixed(1) && dim != shape.dim(axis) {
             return Err(signature("incompatible mapped broadcast dimensions"));
         }
     }
     Ok(invoke_array(
         ops::shape::broadcast_in_dim(axes),
         &[x],
-        &ArrayInfo::new(shape, x.dtype()),
+        &ArrayInfoBuilder::new(shape, x.dtype()),
     ))
 }
 
@@ -92,7 +93,7 @@ pub fn try_tanh(x: &Array) -> Result<Array> {
     Ok(invoke_array(
         ops::elementwise::tanh(),
         &[x],
-        &ArrayInfo::new(x.shape(), x.dtype()),
+        &ArrayInfoBuilder::new(x.shape(), x.dtype()),
     ))
 }
 
@@ -108,23 +109,22 @@ pub fn try_reduce_sum(x: &Array, axes: &[usize]) -> Result<Array> {
         return Err(signature("cannot sum PRNG keys"));
     }
     let input = x.shape();
-    strictly_increasing(axes, input.dims().len())?;
+    strictly_increasing(axes, input.rank())?;
     if axes.is_empty() {
         return Ok(x.clone());
     }
-    if input.dims().iter().any(|d| matches!(d, Dim::Jagged(_))) {
+    if input.iter().any(|d| matches!(d, Dim::Jagged(_))) {
         return Err(signature("reduce_sum does not support jagged dimensions"));
     }
-    let shape: Shape = input
-        .dims()
+    let shape: ShapeBuilder = input
         .iter()
         .enumerate()
-        .filter_map(|(i, &d)| axes.binary_search(&i).is_err().then_some(d))
+        .filter_map(|(i, d)| axes.binary_search(&i).is_err().then_some(d))
         .collect();
     Ok(invoke_array(
         ops::reduction::reduce_add_op(axes),
         &[x],
-        &ArrayInfo::new(shape, x.dtype()),
+        &ArrayInfoBuilder::new(shape, x.dtype()),
     ))
 }
 

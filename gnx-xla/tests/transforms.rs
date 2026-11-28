@@ -3,14 +3,15 @@
 
 use futures_executor::block_on;
 use gnx::Eval;
-use gnx_base::Device as _;
 use gnx_base::pass::Builder;
 use gnx_expr::{
     Capture, Eqn, ObjectTracer, Op, Operation, Trace, TraceContext, Value, VarInfo,
     register_op_interface,
 };
 use gnx_math::ops::{add_op, mul_op};
-use gnx_math::{ArrayInfo, DType, DataHandle, ExecOpts, HostBuffer, Shape, TransferPolicy};
+use gnx_math::{
+    ArrayHandle, ArrayInfoBuilder, DType, ExecOpts, LocalArray, ShapeBuilder, TransferPolicy,
+};
 use gnx_transforms::TransformResult;
 use gnx_transforms::ad::region::{jvp, vjp};
 use gnx_transforms::map::batch::{BatchRule, Batched, materialize};
@@ -32,12 +33,15 @@ const COPY: ExecOpts = ExecOpts {
 };
 
 fn info(dims: &[usize], dtype: DType) -> VarInfo {
-    VarInfo::new(ArrayInfo::new(Shape::fixed(dims.iter().copied()), dtype))
+    VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed(dims.iter().copied()),
+        dtype,
+    ))
 }
 fn constant(dims: &[usize], dtype: DType, bytes: Vec<u8>) -> Trace {
-    let data = DataHandle::new(
-        HostBuffer::copy_from_slice(
-            ArrayInfo::new(Shape::fixed(dims.iter().copied()), dtype),
+    let data = ArrayHandle::new(
+        LocalArray::copy_from_slice(
+            ArrayInfoBuilder::new(ShapeBuilder::fixed(dims.iter().copied()), dtype),
             &bytes,
         )
         .unwrap(),
@@ -92,13 +96,12 @@ fn eval(device: &XlaDevice, traces: &[Trace]) -> Vec<Vec<f32>> {
         .iter()
         .map(|trace| {
             block_on(
-                device.download(
-                    trace
-                        .try_concrete()
-                        .unwrap()
-                        .downcast::<DataHandle>()
-                        .unwrap(),
-                ),
+                trace
+                    .try_concrete()
+                    .unwrap()
+                    .downcast::<ArrayHandle>()
+                    .unwrap()
+                    .fetch(),
             )
             .unwrap()
             .bytes()

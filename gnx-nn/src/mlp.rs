@@ -88,7 +88,7 @@ impl ExpertUniform {
         dtype: DType,
         mut key: impl FnMut() -> Array,
     ) -> Array {
-        let info = gnx_math::ArrayInfo::new(shape, dtype);
+        let info = gnx_math::ArrayInfoBuilder::new(shape, dtype);
         let [experts, out, input]: [usize; 3] = gnx_math::fixed_dims(&info)
             .expect("fixed expert bank shape")
             .try_into()
@@ -242,7 +242,7 @@ where
 impl RoutedExperts {
     /// Returns `[tokens,k]` expert indices and combination weights.
     pub fn route(&self, x: &Array) -> (Array, Array) {
-        let d = dims(x);
+        let d = x.dims();
         assert_eq!(d.len(), 2);
         let f = work(x.dtype());
         let logits = project(&x.astype(f), &self.router.weight.value().astype(f));
@@ -261,7 +261,7 @@ impl RoutedExperts {
             scores.clone()
         };
         let (_, idx) = lax::top_k(&choice, self.top_k);
-        let n = dims(&scores)[1];
+        let n = scores.dims()[1];
         let row = lax::iota([d[0], 1], 0, DType::I32)
             * i32::try_from(n).expect("expert count exceeds I32");
         let weights = scores.reshape([d[0] * n]).at(&idx + row);
@@ -273,7 +273,7 @@ impl RoutedExperts {
         (idx, weights * self.scale)
     }
     pub fn forward(&self, x: Array) -> Array {
-        let d = dims(&x);
+        let d = x.dims();
         let hidden = *d.last().unwrap();
         let tokens = d[..d.len() - 1].iter().product();
         let flat = x.reshape([tokens, hidden]);

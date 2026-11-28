@@ -58,21 +58,19 @@ impl ArchivedTypeName {
     }
 }
 
-/// Gives the name of a concrete type. Implemented by `dialect!`, so a type
-/// can be named in the dialects of one trait object only.
+/// Object-safe access to a concrete type's name in registry `R`.
 ///
-/// SAFETY: no dialect of the trait object the type is named in may map
-/// the returned name to a different type.
-pub unsafe trait Typed {
+/// SAFETY: no dialect of `R` may map the returned name to a different type.
+pub unsafe trait Typed<R> {
     fn type_name(&self) -> TypeName;
 }
 
 /// Implemented by `dialect!` for a type named in a dialect of the trait
 /// object `T`.
 ///
-/// SAFETY: `NAME` is what `Typed::type_name` returns, a dialect of `T`
-/// maps it to this type, and `metadata` is the vtable of this type for `T`.
-pub unsafe trait TypedIn<T: ?Sized + 'static>: Typed + Sized + 'static {
+/// SAFETY: `NAME` uniquely identifies this type in the dialects of `T`,
+/// and `metadata` is the vtable of this type for `T`.
+pub unsafe trait TypedIn<T: ?Sized + 'static>: Sized + 'static {
     const NAME: TypeName;
     fn metadata() -> DynMetadata<T>;
 }
@@ -157,13 +155,8 @@ where
 macro_rules! dialect {
     ($obj:ty, $dialect:literal => { $($name:literal => $ty:ty),* $(,)? }) => {
         $(
-            // SAFETY: the dialect registered below maps this name to this type.
-            unsafe impl $crate::Typed for $ty {
-                fn type_name(&self) -> $crate::TypeName {
-                    <$ty as $crate::util::TypedIn<$obj>>::NAME
-                }
-            }
-            // SAFETY: as above, and the metadata is that of this type.
+            // SAFETY: the dialect maps this name to this type, and the
+            // coercion below supplies its vtable for this trait object.
             unsafe impl $crate::util::TypedIn<$obj> for $ty {
                 const NAME: $crate::TypeName =
                     $crate::TypeName { dialect: $dialect, name: $name };
@@ -183,7 +176,7 @@ macro_rules! dialect {
                 )),*
             ];
             // SAFETY: each name is paired with the vtable of the type that
-            // reports it, per the `Typed` impls above.
+            // reports it, per the `TypedIn` impls above.
             unsafe { $crate::Dialect::<$obj>::new($dialect, TYPES) }
         }}
     };
@@ -194,7 +187,7 @@ macro_rules! dialect {
 /// SAFETY: `lookup` must return the vtable of the concrete type that reports
 /// `name`, or `None`.
 pub unsafe trait DynTyped:
-    Portable + Typed + Pointee<Metadata = DynMetadata<Self>> + 'static
+    Portable + Pointee<Metadata = DynMetadata<Self>> + 'static
 {
     /// Looks up the implementation for an entry of an archive's type table.
     /// Called once per entry when the table is resolved, not on every access.
@@ -410,7 +403,7 @@ impl<T: ?Sized + DynTyped> OwnedDyn<T> {
         }
     }
 
-    pub fn get(&self) -> &T {
+    pub fn as_ref(&self) -> &T {
         let inner = &*self.inner;
         // SAFETY: bytes holds a valid archived value at pos, of the type
         // that the metadata is the vtable of. Past the end of an empty
@@ -429,7 +422,7 @@ impl<T: ?Sized + DynTyped> OwnedDyn<T> {
     /// The value, if it is of the type `A`.
     pub fn downcast<A: TypedIn<T>>(&self) -> Option<&A> {
         // SAFETY: a name identifies one type among the dialects of T
-        (self.type_name() == A::NAME).then(|| unsafe { &*(self.get() as *const T).cast::<A>() })
+        (self.type_name() == A::NAME).then(|| unsafe { &*(self.as_ref() as *const T).cast::<A>() })
     }
 
     pub fn is<A: TypedIn<T>>(&self) -> bool {
@@ -459,7 +452,7 @@ impl<T: ?Sized + DynTyped> Deref for OwnedDyn<T> {
     type Target = T;
 
     fn deref(&self) -> &T {
-        self.get()
+        self.as_ref()
     }
 }
 
@@ -714,7 +707,7 @@ impl<T: ?Sized + DynTyped> fmt::Debug for DynRef<'_, T> {
 ///
 /// ```ignore
 /// dyn_archive! {
-///     pub trait Operation { ... }
+///     pub trait Operation [OperationRegistry] { ... }
 /// }
 /// ```
 ///
@@ -723,11 +716,22 @@ impl<T: ?Sized + DynTyped> fmt::Debug for DynRef<'_, T> {
 /// registry. Implementors of the trait are archived types, named in a
 /// `dialect!`. They can be shared between threads.
 macro_rules! dyn_archive {
-    ($(#[$meta:meta])* $vis:vis trait $tr:ident { $($body:tt)* }) => {
+    ($(#[$meta:meta])* $vis:vis trait $tr:ident [$registry:ident] $( : $bound:path )? { $($body:tt)* }) => {
+        // Using `dyn $tr` itself here would create a cycle in its supertraits.
+        #[doc = concat!("Type-level marker for the `", stringify!($tr), "` registry.")]
+        $vis enum $registry {}
+
+        // SAFETY: TypedIn guarantees that NAME identifies A in this registry.
+        unsafe impl<A: $crate::util::TypedIn<dyn $tr>> $crate::util::Typed<$registry> for A {
+            fn type_name(&self) -> $crate::TypeName {
+                <A as $crate::util::TypedIn<dyn $tr>>::NAME
+            }
+        }
+
         $(#[$meta])*
         #[::rkyv::ptr_meta::pointee(crate = ::rkyv::ptr_meta)]
         $vis trait $tr:
-            ::rkyv::Portable + $crate::util::Typed + Send + Sync + 'static
+            ::rkyv::Portable + $crate::util::Typed<$registry> + Send + Sync + 'static $(+ $bound)?
         {
             $($body)*
         }
@@ -756,13 +760,13 @@ mod tests {
     use super::*;
 
     dyn_archive! {
-        trait Shape {
+        trait Shape [ShapeRegistry] {
             fn describe(&self) -> String;
         }
     }
 
     dyn_archive! {
-        trait Other {}
+        trait Other [OtherRegistry] {}
     }
 
     #[derive(Archive, Serialize, Portable)]
@@ -805,6 +809,22 @@ mod tests {
             "polygon" => PolygonData,
             "point" => Point,
         }
+    }
+
+    impl Other for Square {}
+    crate::dialect! { dyn Other, "other" => { "tile" => Square } }
+
+    #[test]
+    fn name_depends_on_the_trait_object() {
+        let square = Square(4.into());
+        assert_eq!(
+            (&square as &dyn Shape).type_name().to_string(),
+            "shapes::square"
+        );
+        assert_eq!(
+            (&square as &dyn Other).type_name().to_string(),
+            "other::tile"
+        );
     }
 
     fn polygon(sides: &[u32]) -> OwnedDyn<dyn Shape> {

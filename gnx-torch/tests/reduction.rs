@@ -1,7 +1,7 @@
 use gnx_base::pass::Builder;
 use gnx_expr::VarInfo;
 use gnx_math::{
-    ArrayInfo, DType, Shape,
+    ArrayInfoBuilder, DType, ShapeBuilder,
     ops::{
         elementwise,
         reduction::{Window, reduce, reduce_window},
@@ -12,7 +12,10 @@ use gnx_torch::{TorchDevice, TorchExecutable};
 use tch::{Kind, Tensor};
 
 fn info(shape: &[usize], dtype: DType) -> VarInfo {
-    VarInfo::new(ArrayInfo::new(Shape::fixed(shape.iter().copied()), dtype))
+    VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed(shape.iter().copied()),
+        dtype,
+    ))
 }
 
 // A left-biased maximum that carries the integer payload from the winning

@@ -48,7 +48,8 @@ use gnx_base::ops::{indices, stored_indices};
 use gnx_base::pass::Builder;
 use gnx_expr::lower::LoweringContext;
 use gnx_expr::{
-    Eqn, EqnSource, HEqn, LoweringError, Op, OpRef, Operation, Var, VarInfo, register_op_interface,
+    Eqn, EqnSource, HEqn, LoweringError, Op, OpRef, Operation, Var, VarInfo,
+    register_op_interface,
 };
 use rkyv::{Archive, Serialize};
 
@@ -90,7 +91,7 @@ pub struct MapParameters {
 
 impl MapParameters {
     pub fn from_op(op: &Op) -> Result<Self, LoweringError> {
-        Self::from_operation(op.get())
+        Self::from_operation(op.as_ref())
     }
 
     /// Like [`MapParameters::from_op`], for an operation read from an expression.
@@ -113,7 +114,11 @@ impl MapParameters {
     }
 
     /// Metadata with `size` inserted at each axis.
-    pub fn mapped(&self, infos: &[VarInfo], axes: &[usize]) -> Result<Vec<VarInfo>, LoweringError> {
+    pub fn mapped(
+        &self,
+        infos: &[VarInfo],
+        axes: &[usize],
+    ) -> Result<Vec<VarInfo>, LoweringError> {
         infos
             .iter()
             .zip(axes)

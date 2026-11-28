@@ -25,6 +25,11 @@ dialect! {
 #[rkyv(as = Self)]
 #[repr(C)]
 struct InfoType;
+impl std::fmt::Display for InfoType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&gnx_expr::Typed::type_name(self), f)
+    }
+}
 impl Info for InfoType {}
 
 dialect! {

@@ -4,8 +4,7 @@ use gnx::{
     nn::{InitializeWith, Linear, LinearConfig, Model, Rngs},
     random::{self, Algorithm::*},
 };
-use gnx_base::Device as _;
-use gnx_math::{DType, ExecOpts, Shape, TransferPolicy};
+use gnx_math::{DType, ExecOpts, ShapeBuilder, TransferPolicy};
 use gnx_xla::XlaDevice;
 
 fn bytes(device: &XlaDevice, x: Array) -> Vec<u8> {
@@ -16,10 +15,7 @@ fn bytes(device: &XlaDevice, x: Array) -> Vec<u8> {
         },
     ))
     .unwrap();
-    block_on(device.download(x.data().unwrap()))
-        .unwrap()
-        .bytes()
-        .to_vec()
+    block_on(x.fetch()).unwrap().bytes().to_vec()
 }
 fn words(device: &XlaDevice, x: Array) -> Vec<u32> {
     bytes(device, x)
@@ -44,7 +40,9 @@ fn custom_weight_and_default_bias_share_the_params_stream() {
     let layer = Linear::init(
         config.clone(),
         LinearInit {
-            weight: |key: &Array, shape: Shape, dtype| random::uniform(key, shape, dtype) + shift,
+            weight: |key: &Array, shape: ShapeBuilder, dtype| {
+                random::uniform(key, shape, dtype) + shift
+            },
             bias: FanInUniform,
         },
         &rngs,
@@ -76,7 +74,7 @@ fn reference_vectors() {
     // JAX 0.12.1, jax_threefry_partitionable=True, seed 0, key_data(split(key, 2)).
     let k = random::key(0, ThreeFry2x32);
     let split = random::split(&k, 2);
-    assert_eq!(split.shape(), Shape::fixed([2]));
+    assert_eq!(split.shape(), &ShapeBuilder::fixed([2]));
     let expected = [1797259609, 2579123966, 928981903, 3453687069];
     assert_eq!(words(&d, random::key_data(&split)), expected);
     let mapped = gnx::map(|k: Array| random::bits(&k, (), DType::U32)).invoke((split,));

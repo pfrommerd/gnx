@@ -1,6 +1,7 @@
 //! Signature-wide witnesses for uniform, bounded axes. A native pointwise
 //! kernel may compute padding lanes because no logical result observes them.
-use crate::{ArrayInfo, ArrayInfoData, Dim, Shape};
+use crate::{ArrayInfo, ArrayInfoBuilder, Dim, ShapeBuilder};
+use gnx_base::AsShape;
 use gnx_expr::{Expr, Symbol};
 use std::{collections::HashMap, io};
 
@@ -11,14 +12,16 @@ fn invalid(msg: impl Into<String>) -> io::Error {
 #[derive(Default)]
 pub struct BoundSizes(HashMap<Symbol, usize>);
 impl BoundSizes {
-    pub(super) fn bind(&mut self, formal: &ArrayInfo, actual: &ArrayInfo) -> io::Result<()> {
+    pub(super) fn bind(
+        &mut self,
+        formal: &ArrayInfoBuilder,
+        actual: &ArrayInfoBuilder,
+    ) -> io::Result<()> {
         let mismatch = || invalid(format!("expected {formal}, got {actual}"));
-        if formal.dtype() != actual.dtype()
-            || formal.shape().dims().len() != actual.shape().dims().len()
-        {
+        if formal.dtype() != actual.dtype() || formal.shape().rank() != actual.shape().rank() {
             return Err(mismatch());
         }
-        for (&axis, &size) in formal.shape().dims().iter().zip(actual.shape().dims()) {
+        for (axis, size) in formal.shape().iter().zip(actual.shape().iter()) {
             match (axis, size) {
                 (Dim::Bounded { symbol, max }, Dim::Fixed(n)) if n <= max as usize => {
                     if self
@@ -35,15 +38,14 @@ impl BoundSizes {
         }
         Ok(())
     }
-    pub fn resolve(&self, formal: &ArrayInfo) -> io::Result<ArrayInfo> {
+    pub fn resolve(&self, formal: &ArrayInfoBuilder) -> io::Result<ArrayInfoBuilder> {
         if !formal.has_bounded_axes() {
             return Ok(formal.clone());
         }
         let shape = formal
             .shape()
-            .dims()
             .iter()
-            .map(|&d| match d {
+            .map(|d| match d {
                 Dim::Bounded { symbol, max } => self
                     .0
                     .get(&symbol)
@@ -53,8 +55,8 @@ impl BoundSizes {
                     .ok_or_else(|| invalid(format!("unbound or out-of-range {symbol}"))),
                 other => Ok(other),
             })
-            .collect::<io::Result<Shape>>()?;
-        Ok(ArrayInfo::new(shape, formal.dtype()))
+            .collect::<io::Result<ShapeBuilder>>()?;
+        Ok(ArrayInfoBuilder::new(shape, formal.dtype()))
     }
 }
 
@@ -62,15 +64,14 @@ impl BoundSizes {
 /// contain arbitrary values; pad_to_bound explicitly masks it. No device copy.
 #[derive(Clone, Debug)]
 pub struct BoundedBuffer {
-    storage: crate::DataHandle,
-    logical: ArrayInfo,
+    storage: crate::ArrayHandle,
+    logical: ArrayInfoBuilder,
 }
 impl BoundedBuffer {
-    pub fn new(storage: crate::DataHandle, logical: Shape) -> io::Result<Self> {
-        let capacity = storage.array_info().shape().dims();
-        if logical.dims().len() != capacity.len()
+    pub fn new(storage: crate::ArrayHandle, logical: ShapeBuilder) -> io::Result<Self> {
+        let capacity = storage.array_info().shape().iter();
+        if logical.rank() != capacity.len()
             || logical
-                .dims()
                 .iter()
                 .zip(capacity)
                 .any(|(n, c)| !matches!((n,c),(Dim::Fixed(n),Dim::Fixed(c)) if n<=c))
@@ -78,11 +79,11 @@ impl BoundedBuffer {
             return Err(invalid("logical shape exceeds storage"));
         }
         Ok(Self {
-            logical: ArrayInfo::new(logical, storage.array_info().dtype()),
+            logical: ArrayInfoBuilder::new(logical, storage.array_info().dtype()),
             storage,
         })
     }
-    pub fn storage(&self) -> &crate::DataHandle {
+    pub fn storage(&self) -> &crate::ArrayHandle {
         &self.storage
     }
 }
@@ -98,11 +99,11 @@ impl gnx_expr::ConcreteValue for BoundedBuffer {
 }
 
 impl BoundSizes {
-    pub(super) fn scalar(&self, s: Symbol) -> io::Result<crate::DataHandle> {
+    pub(super) fn scalar(&self, s: Symbol) -> io::Result<crate::ArrayHandle> {
         let n = i32::try_from(*self.0.get(&s).ok_or_else(|| invalid("unbound length"))?)
             .map_err(|_| invalid("extent exceeds i32"))?;
-        Ok(crate::DataHandle::new(crate::HostBuffer::copy_from_slice(
-            ArrayInfo::new(Shape::fixed([]), crate::DType::I32),
+        Ok(crate::ArrayHandle::new(crate::LocalArray::copy_from_slice(
+            ArrayInfoBuilder::new(ShapeBuilder::fixed([]), crate::DType::I32),
             &n.to_le_bytes(),
         )?))
     }
@@ -130,7 +131,7 @@ pub(super) fn lower(
     let mut eqns = Vec::new();
     let mut witnesses = Vec::new();
     let mut vars = HashMap::new();
-    let scalar = || VarInfo::new(ArrayInfo::new(Shape::fixed([]), DType::I32));
+    let scalar = || VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([]), DType::I32));
     for eq in expr.eqns() {
         let length = eq
             .op()
@@ -149,13 +150,13 @@ pub(super) fn lower(
         let info = expr
             .value_info(x)
             .unwrap()
-            .downcast::<ArrayInfoData>()
+            .downcast::<ArrayInfo>()
             .ok_or_else(|| invalid("expected bounded array"))?
             .to_native();
         let cap = info.capacity();
         let out = eq.outputs().next().unwrap();
         let mut v = x;
-        for (axis, &d) in info.shape().dims().iter().enumerate() {
+        for (axis, d) in info.shape().iter().enumerate() {
             let Dim::Bounded { symbol, max } = d else {
                 continue;
             };
@@ -179,7 +180,7 @@ pub(super) fn lower(
                     inputs,
                     vec![(
                         var,
-                        VarInfo::new(ArrayInfo::new(cap.shape().clone(), dtype)),
+                        VarInfo::new(ArrayInfoBuilder::new(cap.shape().clone(), dtype)),
                     )],
                 ));
                 var
@@ -224,7 +225,7 @@ pub(super) fn inline_calls(
     fn has_bounded(e: Expr<'_>) -> bool {
         e.closure_inputs().chain(e.inputs()).any(|p| {
             p.info_ref()
-                .downcast::<ArrayInfoData>()
+                .downcast::<ArrayInfo>()
                 .is_some_and(|i| !gnx_expr::Info::symbols(i).is_empty())
         })
     }
@@ -280,9 +281,9 @@ pub(super) fn check(expr: Expr<'_>) -> io::Result<()> {
         if p.info().symbols().is_empty() {
             continue;
         }
-        if let Some(info) = p.info_ref().downcast::<ArrayInfoData>() {
+        if let Some(info) = p.info_ref().downcast::<ArrayInfo>() {
             symbolic.insert(p.var(), info);
-            for &d in info.shape().dims() {
+            for d in info.shape().iter() {
                 if let Dim::Bounded { symbol, max } = d
                     && bounds
                         .insert(symbol, max)
@@ -318,21 +319,22 @@ pub(super) fn check(expr: Expr<'_>) -> io::Result<()> {
                 .next()
                 .unwrap()
                 .info_ref()
-                .downcast::<ArrayInfoData>()
+                .downcast::<ArrayInfo>()
                 .is_some_and(|i| i.to_native() == formal.to_native().capacity())
         {
             continue;
         }
         if let Some(op) = op.downcast_ref::<crate::ops::bounded::AxisLengthOperation>()
-            && matches!(formal.shape().dims().get(op.axis()),Some(Dim::Bounded{max,..}) if i32::try_from(*max).is_ok())
+            && matches!(formal.shape().iter().nth(op.axis()),Some(Dim::Bounded{max,..}) if i32::try_from(max).is_ok())
             && eq
                 .outputs()
                 .next()
                 .unwrap()
                 .info_ref()
-                .downcast::<ArrayInfoData>()
+                .downcast::<ArrayInfo>()
                 .is_some_and(|i| {
-                    i.to_native() == ArrayInfo::new(Shape::fixed([]), crate::DType::I32)
+                    i.to_native()
+                        == ArrayInfoBuilder::new(ShapeBuilder::fixed([]), crate::DType::I32)
                 })
         {
             continue;

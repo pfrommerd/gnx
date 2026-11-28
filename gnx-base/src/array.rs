@@ -4,136 +4,10 @@ use std::fmt::{Debug, Display};
 
 use gnx_expr::{CellTracer, ConcreteValue, LoweringError, Trace, Traceable, Tracer, Value};
 
-pub use crate::buffer::DataHandle;
+pub use crate::buffer::{ArrayHandle, LocalArray};
+pub use crate::scalar::FromItem;
 
-#[derive(
-    Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, Debug, rkyv::Archive, rkyv::Serialize,
-)]
-pub enum Dim {
-    Fixed(usize),
-    /// A runtime length in 0..=max. Symbols are scoped to an expression.
-    Bounded {
-        symbol: gnx_expr::Symbol,
-        max: u32,
-    },
-    // unknown size, can be converted
-    // to a fixed size by truncating if too big or padding if too small.
-    Dynamic,
-    // Dependent on another dimension
-    // to resolve the dynamic size.
-    // Contains the index of the dependent dimension.
-    // The other dimension can potentially also be jagged.
-    Jagged(usize),
-}
-
-impl Display for Dim {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Dim::Fixed(n) => write!(f, "{}", n),
-            Dim::Bounded { symbol, max } => write!(f, "{symbol}<={max}"),
-            Dim::Dynamic => write!(f, "?"),
-            Dim::Jagged(i) => write!(f, "jagged({})", i),
-        }
-    }
-}
-
-#[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord, rkyv::Archive, rkyv::Serialize)]
-pub struct Shape(Vec<Dim>);
-
-/// A user-supplied array shape. Tuple and integer container axes are fixed;
-/// an existing `Shape` retains symbolic dimensions.
-pub trait IntoShape {
-    fn into_shape(self) -> Shape;
-}
-impl IntoShape for Shape {
-    fn into_shape(self) -> Shape {
-        self
-    }
-}
-impl IntoShape for &Shape {
-    fn into_shape(self) -> Shape {
-        self.clone()
-    }
-}
-impl IntoShape for () {
-    fn into_shape(self) -> Shape {
-        Shape::fixed([])
-    }
-}
-impl<const N: usize> IntoShape for [usize; N] {
-    fn into_shape(self) -> Shape {
-        Shape::fixed(self)
-    }
-}
-impl<const N: usize> IntoShape for &[usize; N] {
-    fn into_shape(self) -> Shape {
-        Shape::fixed(self.iter().copied())
-    }
-}
-impl IntoShape for &[usize] {
-    fn into_shape(self) -> Shape {
-        Shape::fixed(self.iter().copied())
-    }
-}
-impl IntoShape for Vec<usize> {
-    fn into_shape(self) -> Shape {
-        Shape::fixed(self)
-    }
-}
-impl IntoShape for &Vec<usize> {
-    fn into_shape(self) -> Shape {
-        self.as_slice().into_shape()
-    }
-}
-macro_rules! tuple_shape {
-    (@ty $x:ident) => {usize};
-    ($first:ident $(,$rest:ident)*) => {
-        impl IntoShape for (tuple_shape!(@ty $first), $(tuple_shape!(@ty $rest),)*) {
-            fn into_shape(self) -> Shape {
-                let ($first, $($rest,)*) = self;
-                Shape::fixed([$first, $($rest),*])
-            }
-        }
-        tuple_shape!($($rest),*);
-    };
-    () => {};
-}
-tuple_shape!(a, b, c, d, e, f, g, h);
-
-impl Shape {
-    pub fn fixed(dims: impl IntoIterator<Item = usize>) -> Self {
-        Shape(dims.into_iter().map(Dim::Fixed).collect())
-    }
-
-    pub fn dims(&self) -> &[Dim] {
-        &self.0
-    }
-}
-
-impl FromIterator<Dim> for Shape {
-    fn from_iter<T: IntoIterator<Item = Dim>>(iter: T) -> Self {
-        Shape(iter.into_iter().collect())
-    }
-}
-
-impl std::fmt::Display for Shape {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "(")?;
-        for (i, dim) in self.0.iter().enumerate() {
-            if i > 0 {
-                write!(f, ", ")?;
-            }
-            write!(f, "{}", dim)?;
-        }
-        write!(f, ")")
-    }
-}
-
-impl std::fmt::Debug for Shape {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self)
-    }
-}
+pub use crate::shape::{AsShape, Dim, IntoShape, Shape, ShapeBuilder};
 
 #[rustfmt::skip]
 #[derive(Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -341,111 +215,88 @@ impl std::fmt::Display for DType {
     }
 }
 
-/// The metadata of an array: its shape and element type. This is the form
-/// it is constructed and inspected in; stored in an expression it is an
-/// [`ArrayInfoData`].
+/// Construct array metadata from a shape and element type. Expressions store
+/// the archived [`ArrayInfo`], whose [`Shape`] can be borrowed without decoding.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, rkyv::Archive, rkyv::Serialize)]
-#[rkyv(archived = ArrayInfoData)]
-pub struct ArrayInfo {
-    shape: Shape,
+#[rkyv(archived = ArrayInfo, derive(Debug, PartialEq, Eq))]
+pub struct ArrayInfoBuilder {
+    shape: ShapeBuilder,
     dtype: DType,
-    symbols: Vec<gnx_expr::Symbol>,
 }
 
-impl ArrayInfoData {
-    pub fn shape(&self) -> Shape {
-        (self.shape.0.iter())
-            .map(|dim| match dim {
-                ArchivedDim::Fixed(n) => Dim::Fixed(n.to_native() as usize),
-                ArchivedDim::Bounded { symbol, max } => Dim::Bounded {
-                    symbol: *symbol,
-                    max: max.to_native(),
-                },
-                ArchivedDim::Dynamic => Dim::Dynamic,
-                ArchivedDim::Jagged(i) => Dim::Jagged(i.to_native() as usize),
-            })
-            .collect()
-    }
+/// Concrete extents of metadata under construction.
+pub fn fixed_dims(info: &ArrayInfoBuilder) -> Result<&[usize], LoweringError> {
+    info.try_dims().ok_or(LoweringError::RegionSignature(
+        "array operation requires fixed dimensions",
+    ))
+}
 
+impl ArrayInfo {
+    /// Borrow archived array metadata directly from an expression.
+    pub fn from_info(info: &gnx_expr::VarInfo) -> Option<&Self> {
+        info.downcast()
+    }
+    pub fn try_dims(&self) -> Option<&[usize]> {
+        self.shape().try_dims()
+    }
+    #[track_caller]
+    pub fn dims(&self) -> &[usize] {
+        self.shape().dims()
+    }
+    pub fn shape(&self) -> &Shape {
+        &self.shape
+    }
     pub fn dtype(&self) -> DType {
         self.dtype
     }
 
     /// The metadata in the form it is constructed and inspected in.
-    pub fn to_native(&self) -> ArrayInfo {
-        ArrayInfo::new(self.shape(), self.dtype())
+    pub fn to_native(&self) -> ArrayInfoBuilder {
+        ArrayInfoBuilder::new(self.shape(), self.dtype())
     }
 }
 
-impl gnx_expr::Info for ArrayInfoData {
+impl gnx_expr::Info for ArrayInfo {
     fn symbols(&self) -> &[gnx_expr::Symbol] {
-        &self.symbols
+        self.shape.symbols()
     }
 
     fn remap_symbols(
         &self,
         f: &mut dyn FnMut(gnx_expr::Symbol) -> gnx_expr::Symbol,
     ) -> Option<gnx_expr::VarInfo> {
-        if self.symbols.is_empty() {
-            return None;
-        }
-        let shape: Shape = self
-            .shape()
-            .0
-            .into_iter()
-            .map(|d| match d {
-                Dim::Bounded { symbol, max } => Dim::Bounded {
-                    symbol: f(symbol),
-                    max,
-                },
-                d => d,
-            })
-            .collect();
-        Some(gnx_expr::VarInfo::new(ArrayInfo::new(shape, self.dtype)))
-    }
-    fn display(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        Display::fmt(&self.to_native(), f)
+        let shape = self.shape.remap_symbols(f)?;
+        Some(gnx_expr::VarInfo::new(ArrayInfoBuilder::new(
+            shape, self.dtype,
+        )))
     }
 }
 
 gnx_expr::dialect! {
-    dyn gnx_expr::Info, "array" => { "info" => ArrayInfoData }
+    dyn gnx_expr::Info, "array" => { "info" => ArrayInfo }
 }
 
-impl Display for ArrayInfoData {
+impl Display for ArrayInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        Display::fmt(&self.to_native(), f)
+        format_info(self.dtype, self.shape(), f)
     }
 }
 
-impl ArrayInfo {
+impl ArrayInfoBuilder {
     /// The array metadata `info` holds, if that is what it is.
     pub fn from_info(info: &gnx_expr::VarInfo) -> Option<Self> {
-        info.downcast::<ArrayInfoData>()
-            .map(ArrayInfoData::to_native)
+        info.downcast::<ArrayInfo>().map(ArrayInfo::to_native)
     }
 }
 
-impl ArrayInfo {
+impl ArrayInfoBuilder {
     pub fn new(shape: impl IntoShape, dtype: DType) -> Self {
         let shape = shape.into_shape();
-        let symbols = shape
-            .dims()
-            .iter()
-            .filter_map(|d| match d {
-                Dim::Bounded { symbol, .. } => Some(*symbol),
-                _ => None,
-            })
-            .collect();
-        ArrayInfo {
-            shape,
-            dtype,
-            symbols,
-        }
+        Self { shape, dtype }
     }
 
     pub fn has_bounded_axes(&self) -> bool {
-        !self.symbols.is_empty()
+        !self.shape.symbols().is_empty()
     }
 
     /// Abstract a selected fixed axis when constructing a JIT input
@@ -456,8 +307,8 @@ impl ArrayInfo {
         symbol: gnx_expr::Symbol,
         max: usize,
     ) -> Result<Self, LoweringError> {
-        let mut shape = self.shape.clone();
-        let Some(dim) = shape.0.get_mut(axis) else {
+        let mut axes: Vec<_> = self.shape.iter().collect();
+        let Some(dim) = axes.get_mut(axis) else {
             return Err(LoweringError::RegionSignature("axis out of range"));
         };
         if !matches!(dim,Dim::Fixed(n) if *n<=max) {
@@ -470,25 +321,34 @@ impl ArrayInfo {
             max: u32::try_from(max)
                 .map_err(|_| LoweringError::RegionSignature("axis bound exceeds u32"))?,
         };
-        Ok(Self::new(shape, self.dtype))
+        Ok(Self::new(
+            axes.into_iter().collect::<ShapeBuilder>(),
+            self.dtype,
+        ))
     }
 
     /// Statically sized storage used by bounded lowerings.
     pub fn capacity(&self) -> Self {
         Self::new(
             self.shape
-                .dims()
                 .iter()
-                .map(|d| match *d {
+                .map(|d| match d {
                     Dim::Bounded { max, .. } => Dim::Fixed(max as usize),
                     other => other,
                 })
-                .collect::<Shape>(),
+                .collect::<ShapeBuilder>(),
             self.dtype,
         )
     }
 
-    pub fn shape(&self) -> &Shape {
+    pub fn try_dims(&self) -> Option<&[usize]> {
+        self.shape().try_dims()
+    }
+    #[track_caller]
+    pub fn dims(&self) -> &[usize] {
+        self.shape().dims()
+    }
+    pub fn shape(&self) -> &ShapeBuilder {
         &self.shape
     }
 
@@ -497,32 +357,39 @@ impl ArrayInfo {
     }
 }
 
-impl Display for ArrayInfo {
+impl Display for ArrayInfoBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let dtype = match self.dtype {
-            DType::Bool => "bool",
-            DType::U8 => "u8",
-            DType::U16 => "u16",
-            DType::U32 => "u32",
-            DType::U64 => "u64",
-            DType::I8 => "i8",
-            DType::I16 => "i16",
-            DType::I32 => "i32",
-            DType::I64 => "i64",
-            DType::BF16 => "bf16",
-            DType::F8E4M3FN => "f8e4m3fn",
-            DType::F8E5M2 => "f8e5m2",
-            DType::F8E8M0FNU => "f8e8m0fnu",
-            DType::F16 => "f16",
-            DType::F32 => "f32",
-            DType::F64 => "f64",
-            DType::C64 => "c64",
-            DType::C128 => "c128",
-            DType::KeyThreeFry2x32 => "key<fry>",
-            DType::KeyPhilox4x32 => "key<philox>",
-        };
-        write!(f, "<{dtype}>{}", self.shape)
+        format_info(self.dtype, self.shape(), f)
     }
+}
+fn format_info(
+    dtype: DType,
+    shape: &impl Display,
+    f: &mut std::fmt::Formatter<'_>,
+) -> std::fmt::Result {
+    let dtype = match dtype {
+        DType::Bool => "bool",
+        DType::U8 => "u8",
+        DType::U16 => "u16",
+        DType::U32 => "u32",
+        DType::U64 => "u64",
+        DType::I8 => "i8",
+        DType::I16 => "i16",
+        DType::I32 => "i32",
+        DType::I64 => "i64",
+        DType::BF16 => "bf16",
+        DType::F8E4M3FN => "f8e4m3fn",
+        DType::F8E5M2 => "f8e5m2",
+        DType::F8E8M0FNU => "f8e8m0fnu",
+        DType::F16 => "f16",
+        DType::F32 => "f32",
+        DType::F64 => "f64",
+        DType::C64 => "c64",
+        DType::C128 => "c128",
+        DType::KeyThreeFry2x32 => "key<fry>",
+        DType::KeyPhilox4x32 => "key<philox>",
+    };
+    write!(f, "<{dtype}>{shape}")
 }
 
 #[derive(Clone)]
@@ -548,48 +415,62 @@ impl From<Tracer<Array>> for Array {
 }
 
 impl Traceable for Array {
-    type Concrete = DataHandle;
-    type Info = ArrayInfoData;
+    type Concrete = ArrayHandle;
+    type Info = ArrayInfo;
 }
 
 impl Array {
     /// A shape/dtype argument for JIT lowering; no storage is allocated.
-    pub fn placeholder(info: ArrayInfo) -> Self {
+    pub fn placeholder(info: ArrayInfoBuilder) -> Self {
         Tracer::placeholder(gnx_expr::VarInfo::new(info)).into()
     }
 
     /// Wrap a concrete storage reference without transferring its data.
-    pub fn from_data(data: DataHandle) -> Self {
+    pub fn from_data(data: ArrayHandle) -> Self {
         let info = data.to_info();
         let trace = Trace::concrete(Value::new(data), info);
         // SAFETY: both the value type and its metadata came from this array buffer.
         Self(unsafe { Tracer::unchecked_new(trace) })
     }
 
-    pub fn data(&self) -> Option<&DataHandle> {
+    pub fn data(&self) -> Option<&ArrayHandle> {
         self.0.try_concrete()
+    }
+
+    /// Access a concrete array value; a traced expression must first be evaluated.
+    pub fn value(&self) -> std::io::Result<&ArrayHandle> {
+        self.data()
+            .ok_or_else(|| std::io::Error::other("array has no concrete value"))
+    }
+
+    pub async fn fetch(&self) -> std::io::Result<LocalArray> {
+        self.value()?.fetch().await
+    }
+
+    /// Read the sole element, converting exactly to the requested Rust scalar type.
+    pub async fn item<T: FromItem>(&self) -> std::io::Result<T> {
+        self.fetch().await?.item()
     }
 
     pub fn dtype(&self) -> DType {
         self.0.info().dtype()
     }
-    pub fn shape(&self) -> Shape {
-        self.0.info().shape()
+    pub fn try_dims(&self) -> Option<&[usize]> {
+        self.shape().try_dims()
     }
-
-    /// Return the concrete extents, or an error for non-fixed dimensions.
-    pub fn fixed_dims(&self) -> Result<Vec<usize>, LoweringError> {
-        fixed_dims(&ArrayInfo::new(self.shape(), self.dtype()))
+    #[track_caller]
+    pub fn dims(&self) -> &[usize] {
+        self.shape().dims()
+    }
+    pub fn shape(&self) -> &Shape {
+        self.0.info().shape()
     }
 
     /// Reshape to fixed dimensions while preserving element order and dtype.
     pub fn reshape(&self, dims: impl IntoShape) -> Self {
-        let info = ArrayInfo::new(dims, self.dtype());
+        let info = ArrayInfoBuilder::new(dims, self.dtype());
         assert!(
-            info.shape()
-                .dims()
-                .iter()
-                .all(|d| matches!(d, Dim::Fixed(_))),
+            info.try_dims().is_some(),
             "reshape requires fixed output dimensions"
         );
         gnx_expr::Invocation::invoke(
@@ -641,8 +522,20 @@ impl ArrayRef {
         self.0.get().info().dtype()
     }
 
-    pub fn shape(&self) -> Shape {
-        self.0.get().info().shape()
+    pub fn try_dims(&self) -> Option<&[usize]> {
+        self.shape().try_dims()
+    }
+    #[track_caller]
+    pub fn dims(&self) -> &[usize] {
+        self.shape().dims()
+    }
+    pub fn shape(&self) -> &Shape {
+        self.0
+            .cell_ref()
+            .type_info()
+            .downcast::<ArrayInfo>()
+            .expect("typed array cell")
+            .shape()
     }
 
     pub fn tracer(&self) -> &CellTracer<Array> {
@@ -652,6 +545,30 @@ impl ArrayRef {
         self.0
     }
 }
+
+macro_rules! impl_array_as_shape {
+    ($ty:ty) => {
+        impl AsShape for $ty {
+            fn try_dims(&self) -> Option<&[usize]> {
+                self.shape().try_dims()
+            }
+            fn symbols(&self) -> &[gnx_expr::Symbol] {
+                self.shape().symbols()
+            }
+            fn rank(&self) -> usize {
+                self.shape().rank()
+            }
+            fn dim(&self, axis: usize) -> Dim {
+                self.shape().dim(axis)
+            }
+            fn iter(&self) -> impl ExactSizeIterator<Item = Dim> + DoubleEndedIterator {
+                self.shape().iter()
+            }
+        }
+    };
+}
+impl_array_as_shape!(Array);
+impl_array_as_shape!(ArrayRef);
 
 // SAFETY: ArrayRef and CellTracer<Array> have the same layout.
 impl From<&CellTracer<Array>> for &ArrayRef {
@@ -670,18 +587,4 @@ impl From<ArrayRef> for CellTracer<Array> {
     fn from(value: ArrayRef) -> Self {
         value.0
     }
-}
-
-/// Fixed dimensions of an array, as required by every structural operation.
-pub fn fixed_dims(info: &ArrayInfo) -> Result<Vec<usize>, LoweringError> {
-    info.shape()
-        .dims()
-        .iter()
-        .map(|dim| match dim {
-            Dim::Fixed(size) => Ok(*size),
-            _ => Err(LoweringError::RegionSignature(
-                "array operation requires fixed dimensions",
-            )),
-        })
-        .collect()
 }

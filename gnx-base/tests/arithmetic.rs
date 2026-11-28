@@ -1,9 +1,9 @@
-use gnx_base::{Array, ArrayInfo, DType, DataHandle, HostBuffer, Shape};
+use gnx_base::{Array, ArrayHandle, ArrayInfoBuilder, DType, LocalArray, ShapeBuilder};
 
 fn array(shape: &[usize], dtype: DType, bytes: &[u8]) -> Array {
-    let info = ArrayInfo::new(Shape::fixed(shape.iter().copied()), dtype);
-    Array::from_data(DataHandle::new(
-        HostBuffer::copy_from_slice(info, bytes).unwrap(),
+    let info = ArrayInfoBuilder::new(ShapeBuilder::fixed(shape.iter().copied()), dtype);
+    Array::from_data(ArrayHandle::new(
+        LocalArray::copy_from_slice(info, bytes).unwrap(),
     ))
 }
 

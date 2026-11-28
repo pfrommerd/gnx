@@ -1,4 +1,6 @@
-use crate::{EqnSource, ExprBuilder as Expr, ExprRef, Op, SubExprBuilder, Var, VarInfo, VarScope};
+use crate::{
+    EqnSource, ExprBuilder as Expr, ExprRef, Op, SubExprBuilder, Var, VarInfo, VarScope,
+};
 use std::collections::BTreeMap;
 
 // What `expr!` expands to calls of: builds an expression whose variables
@@ -44,7 +46,9 @@ impl ExprBuilder<'_> {
     }
 
     fn default_info(&self) -> VarInfo {
-        self.info.clone().expect("missing VarInfo annotation")
+        self.info
+            .clone()
+            .expect("missing VarInfo annotation")
     }
 
     pub fn parameter(&mut self, closure: bool, name: &'static str, info: VarInfo) {

@@ -1,8 +1,8 @@
 //! Reductions with a scalar combiner region.
 
 use gnx_base::ops::reduction::{array, check_region, emit};
-use gnx_base::{ArrayInfo, Shape, fixed_dims};
 use gnx_base::pass::Builder;
+use gnx_base::{ArrayInfoBuilder, ShapeBuilder, fixed_dims};
 use gnx_expr::{ExprHandle, Var, VarInfo};
 
 use super::{Op, Result, native, signature, stored_exactly};
@@ -134,13 +134,14 @@ fn arg_extreme(
     if shape.get(axis).is_none_or(|&dim| dim == 0) {
         return Err(signature("arg reduction requires a nonempty axis"));
     }
-    let index_type = VarInfo::new(ArrayInfo::new(Shape::fixed([]), index_dtype));
-    let value_type = VarInfo::new(ArrayInfo::new(Shape::fixed([]), x.dtype()));
-    let flag = VarInfo::new(ArrayInfo::new(Shape::fixed([]), DType::Bool));
+    let index_type =
+        VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([]), index_dtype));
+    let value_type = VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([]), x.dtype()));
+    let flag = VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([]), DType::Bool));
     let index = b.emit1(
         iota(axis),
         &[],
-        VarInfo::new(ArrayInfo::new(x.shape().clone(), index_dtype)),
+        VarInfo::new(ArrayInfoBuilder::new(x.shape().clone(), index_dtype)),
     );
     let value_identity = b.emit1(scalar_bound(max), &[], value_type.clone());
     let index_identity = b.emit1(scalar_bound(false), &[], index_type.clone());

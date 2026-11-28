@@ -1,3 +1,4 @@
+use gnx_math::AsShape;
 use gnx_math::{Array, ArrayRef, DType, random};
 use std::{collections::BTreeMap, sync::Mutex};
 
@@ -24,7 +25,7 @@ impl Rngs {
 
     pub fn new(root: Array) -> Self {
         assert!(
-            root.dtype().is_key() && root.shape().dims().is_empty(),
+            root.dtype().is_key() && root.shape().rank() == 0,
             "random draw requires one scalar key; map over batched keys"
         );
         Self {

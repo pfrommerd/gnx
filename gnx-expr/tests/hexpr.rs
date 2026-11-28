@@ -48,12 +48,22 @@ dialect! {
 #[rkyv(as = Self)]
 #[repr(transparent)]
 struct Scalar(u32_le);
+impl std::fmt::Display for Scalar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&gnx_expr::Typed::type_name(self), f)
+    }
+}
 impl Info for Scalar {}
 
 #[derive(Archive, Serialize, Portable)]
 #[rkyv(as = Self)]
 #[repr(transparent)]
 struct Dim(Symbol);
+impl std::fmt::Display for Dim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&gnx_expr::Typed::type_name(self), f)
+    }
+}
 impl Info for Dim {
     fn symbols(&self) -> &[Symbol] {
         std::slice::from_ref(&self.0)

@@ -2,6 +2,7 @@ use crate::{Empty, FanInUniform, InitializeWith, Model, ModelConfig, Rngs, Weigh
 use crate::{Param, tensor::*};
 use gnx_graph::Graph;
 use gnx_io::{Deserialize, Serialize};
+use gnx_math::AsShape;
 use gnx_math::{
     Array, DType,
     lax::{self, ConvAxes, ConvKernelAxes, ConvParameters},
@@ -93,9 +94,7 @@ impl Conv {
 
     pub fn from_params(kernel: Param, bias: Option<Param>, groups: usize) -> Self {
         let w = kernel.value();
-        let shape = w
-            .fixed_dims()
-            .expect("Conv kernel requires fixed dimensions");
+        let shape = w.dims();
         assert!(
             shape.len() >= 3 && !shape.contains(&0),
             "invalid Conv kernel shape"
@@ -244,12 +243,11 @@ impl Linear {
     pub fn from_params(weight: Param, bias: Option<Param>) -> Self {
         let w = weight.value();
         let shape = w.shape();
-        assert_eq!(shape.dims().len(), 2, "Linear weight must be a matrix");
+        assert_eq!(shape.rank(), 2, "Linear weight must be a matrix");
         if let Some(b) = &bias {
             let b = b.value();
-            assert_eq!(
-                b.shape().dims(),
-                &shape.dims()[..1],
+            assert!(
+                b.shape().iter().eq(shape.iter().take(1)),
                 "Linear bias must match the output axis"
             );
             assert_eq!(

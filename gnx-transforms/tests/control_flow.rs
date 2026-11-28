@@ -1,4 +1,4 @@
-use gnx_base::{ArrayInfo, DType, Shape};
+use gnx_base::{ArrayInfoBuilder, DType, ShapeBuilder};
 use gnx_expr::{
     Capture, CellTrace, HExpr, HParam, InputSpec, Kind, LoweringError, ObjectTracer, Trace,
     TraceContext, VarInfo, hexpr,
@@ -9,7 +9,10 @@ use gnx_transforms::cf::{
 use gnx_transforms::ops;
 
 fn info(shape: &[usize], dtype: DType) -> VarInfo {
-    VarInfo::new(ArrayInfo::new(Shape::fixed(shape.iter().copied()), dtype))
+    VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed(shape.iter().copied()),
+        dtype,
+    ))
 }
 
 fn region(

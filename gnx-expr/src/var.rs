@@ -123,7 +123,7 @@ dyn_archive! {
     ///
     /// Metadata can refer to symbols of its expression through an ordered
     /// list of symbol slots. The dialect owns the meaning of each slot.
-    pub trait Info {
+    pub trait Info [InfoRegistry]: fmt::Display {
         /// The symbol in each slot, in slot order. A symbol can fill
         /// several slots. A symbol in the info of an input is bound by that
         /// input, unless the expression already declares it as a closure
@@ -139,10 +139,6 @@ dyn_archive! {
             None
         }
 
-        /// Writes the info as it is shown in an expression.
-        fn display(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(f, "{}", self.type_name())
-        }
     }
 }
 
@@ -151,12 +147,6 @@ impl dyn Info {
     pub fn downcast_ref<A: TypedIn<dyn Info>>(&self) -> Option<&A> {
         // SAFETY: a name identifies one type among the dialects of Info
         (self.type_name() == A::NAME).then(|| unsafe { &*(self as *const Self).cast::<A>() })
-    }
-}
-
-impl fmt::Display for dyn Info {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.display(f)
     }
 }
 
@@ -172,7 +162,7 @@ pub type VarInfoData = ArchivedDyn<dyn Info>;
 impl VarInfo {
     /// Replace the symbol in every slot. See [`Info::remap_symbols`].
     pub fn remap_symbols(&self, mut f: impl FnMut(Symbol) -> Symbol) -> Self {
-        (self.get().remap_symbols(&mut f)).unwrap_or_else(|| self.clone())
+        (self.as_ref().remap_symbols(&mut f)).unwrap_or_else(|| self.clone())
     }
 }
 
@@ -184,13 +174,13 @@ impl From<&VarInfo> for VarInfo {
 
 impl fmt::Display for VarInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.get().display(f)
+        fmt::Display::fmt(self.as_ref(), f)
     }
 }
 
 impl fmt::Display for VarInfoRef<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.get().display(f)
+        fmt::Display::fmt(self.get(), f)
     }
 }
 
@@ -230,11 +220,7 @@ pub type InfoTypeImpls = TypeImpls<dyn Info>;
 // `VarInfo::new("f32")`. These are what the primitives archive as.
 macro_rules! prim_infos {
     ($($name:literal => $ty:ty),* $(,)?) => {
-        $(impl Info for $ty {
-            fn display(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                fmt::Display::fmt(self, f)
-            }
-        })*
+        $(impl Info for $ty {})*
         crate::dialect! {
             dyn Info, "prim" => { $($name => $ty),* }
         }

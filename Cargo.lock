@@ -1119,6 +1119,7 @@ dependencies = [
 name = "gnxlib"
 version = "0.1.0"
 dependencies = [
+ "futures-executor",
  "gnx",
  "gnx-xla",
  "num-bigint",

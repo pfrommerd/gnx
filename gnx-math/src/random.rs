@@ -1,8 +1,9 @@
 //! Pure, counter-based random draws. A key is a scalar logical dtype, not a
 //! mutable generator. Reusing a key repeats a draw. Use `split` or `fold_in`
 //! to derive a new key.
-use crate::{Array, ArrayInfo, DType, IntoShape, Shape, lax, ops};
-use gnx_base::{fixed_dims, invoke_array};
+use crate::{Array, ArrayInfoBuilder, DType, IntoShape, ShapeBuilder, lax, ops};
+use gnx_base::AsShape;
+use gnx_base::invoke_array;
 use gnx_expr::{LoweringError, Op};
 
 /// The algorithm is encoded in the key dtype, so it is static under `jit`.
@@ -28,12 +29,12 @@ fn scalar(n: u32) -> Array {
 fn op(op: Op, x: &Array, rest: &[&Array], dtype: DType) -> Array {
     let mut inputs = vec![x];
     inputs.extend_from_slice(rest);
-    invoke_array(op, &inputs, &ArrayInfo::new(x.shape(), dtype))
+    invoke_array(op, &inputs, &ArrayInfoBuilder::new(x.shape(), dtype))
 }
 fn binary(opcode: Op, x: &Array, y: &Array) -> Array {
     op(opcode, x, &[y], x.dtype())
 }
-fn splat(x: &Array, shape: Shape) -> Array {
+fn splat(x: &Array, shape: impl crate::IntoShape) -> Array {
     lax::broadcast_in_dim(x, shape, &[])
 }
 fn imm(opcode: Op, x: &Array, n: u32) -> Array {
@@ -63,7 +64,7 @@ fn unpack(k: &Array) -> [Array; 2] {
 }
 fn check_key(k: &Array) {
     assert!(
-        k.dtype().is_key() && k.shape().dims().is_empty(),
+        k.dtype().is_key() && k.shape().rank() == 0,
         "random draw requires one scalar key; map over batched keys"
     );
 }
@@ -84,7 +85,7 @@ pub fn key(seed: u64, algorithm: Algorithm) -> Array {
 /// Export two u32 words per key (most significant word first).
 pub fn key_data(keys: &Array) -> Array {
     assert!(keys.dtype().is_key());
-    let mut dims = keys.fixed_dims().expect("fixed key shape");
+    let mut dims = keys.try_dims().expect("fixed key shape").to_vec();
     let axis = dims.len();
     dims.push(1);
     let [hi, lo] = unpack(keys).map(|x| x.astype(DType::U32).reshape(&dims));
@@ -93,7 +94,7 @@ pub fn key_data(keys: &Array) -> Array {
 /// Import `U32[..., 2]` as a key array of logical shape `...`.
 pub fn wrap_key_data(data: &Array, algorithm: Algorithm) -> Array {
     assert_eq!(data.dtype(), DType::U32);
-    let mut dims = data.fixed_dims().expect("fixed key data shape");
+    let mut dims = data.try_dims().expect("fixed key data shape").to_vec();
     assert_eq!(
         dims.pop(),
         Some(2),
@@ -170,10 +171,13 @@ fn hash(k: &Array, hi: Array, lo: Array, purpose: Purpose) -> [Array; 2] {
         _ => unreachable!(),
     }
 }
-fn block(k: &Array, shape: &Shape, purpose: Purpose) -> Result<[Array; 2], LoweringError> {
-    let dims = fixed_dims(&ArrayInfo::new(shape, DType::I64))?;
+fn block(k: &Array, shape: &ShapeBuilder, purpose: Purpose) -> Result<[Array; 2], LoweringError> {
+    let dims = shape
+        .try_dims()
+        .ok_or_else(|| gnx_base::ops::signature("random requires fixed dimensions"))?;
     let n = dims
-        .into_iter()
+        .iter()
+        .copied()
         .try_fold(1usize, usize::checked_mul)
         .filter(|&n| i64::try_from(n).is_ok())
         .ok_or_else(|| gnx_base::ops::signature("random shape overflow"))?;
@@ -197,7 +201,7 @@ fn fold(k: &Array, tag: Array) -> Array {
 /// Deterministically derive a scalar key from a scalar U32 tag (which may be traced).
 pub fn fold_in(k: &Array, tag: &Array) -> Array {
     assert!(
-        tag.dtype() == DType::U32 && tag.shape().dims().is_empty(),
+        tag.dtype() == DType::U32 && tag.shape().rank() == 0,
         "fold_in requires a scalar U32 tag"
     );
     fold(k, tag.astype(DType::I64))
@@ -227,7 +231,7 @@ fn precision(dtype: DType) -> Result<(u32, DType), LoweringError> {
         }
     })
 }
-fn fraction(k: &Array, shape: &Shape, p: u32, work: DType) -> Result<Array, LoweringError> {
+fn fraction(k: &Array, shape: &ShapeBuilder, p: u32, work: DType) -> Result<Array, LoweringError> {
     let [a, b] = block(k, shape, Purpose::RandomBits)?;
     let integer = if p > 32 {
         left(&a, p - 32) + right(&b, 64 - p)
@@ -237,7 +241,7 @@ fn fraction(k: &Array, shape: &Shape, p: u32, work: DType) -> Result<Array, Lowe
     Ok(integer.astype(work) * 2f64.powi(-(p as i32)))
 }
 fn validate(k: &Array) -> Result<(), LoweringError> {
-    if !k.dtype().is_key() || !k.shape().dims().is_empty() {
+    if !k.dtype().is_key() || k.shape().rank() != 0 {
         return Err(gnx_base::ops::signature("expected a scalar RNG key"));
     }
     Ok(())

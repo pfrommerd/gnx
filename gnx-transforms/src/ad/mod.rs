@@ -109,7 +109,7 @@ pub struct DiffParameters {
 
 impl DiffParameters {
     pub fn from_op(op: &Op) -> Result<Self, LoweringError> {
-        Self::from_operation(op.get())
+        Self::from_operation(op.as_ref())
     }
 
     /// Like [`DiffParameters::from_op`], for an operation read from an expression.

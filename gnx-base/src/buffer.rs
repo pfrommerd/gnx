@@ -1,5 +1,6 @@
 //! Backend-independent references to immutable array storage.
 
+use crate::AsShape;
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -12,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gnx_expr::{ConcreteValue, VarInfo};
 use uuid::Uuid;
 
-use crate::array::{ArrayInfo, DType, Dim};
+use crate::array::{ArrayInfoBuilder, DType, Dim};
 
 pub mod dlpack;
 pub use dlpack::{DlpackAbi, DlpackDevice, DlpackRequest, DlpackSource, DlpackTensor};
@@ -151,15 +152,39 @@ impl fmt::Debug for Lease {
     }
 }
 
-#[derive(Clone, Debug)]
+type Fetch = dyn Fn(&ArrayHandle) -> io::Result<LocalArray> + Send + Sync;
+
+#[derive(Clone)]
 pub struct AllocationRef {
     id: AllocationId,
     _lease: Lease,
+    fetch: Option<Arc<Fetch>>,
+}
+
+impl fmt::Debug for AllocationRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AllocationRef")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AllocationRef {
     pub fn new(id: AllocationId, lease: Lease) -> Self {
-        Self { id, _lease: lease }
+        Self {
+            id,
+            _lease: lease,
+            fetch: None,
+        }
+    }
+
+    /// Attach the allocation owner's blocking readback operation.
+    pub fn with_fetch(
+        mut self,
+        fetch: impl Fn(&ArrayHandle) -> io::Result<LocalArray> + Send + Sync + 'static,
+    ) -> Self {
+        self.fetch = Some(Arc::new(fetch));
+        self
     }
 
     pub fn id(&self) -> AllocationId {
@@ -168,7 +193,7 @@ impl AllocationRef {
 }
 
 /// An optional typed allocation table for an in-process backend. The payload
-/// stays in the table, never inside a `DataHandle`.
+/// stays in the table, never inside a `ArrayHandle`.
 pub struct LocalAllocations<T> {
     owner: OwnerId,
     values: Arc<Mutex<HashMap<Uuid, Arc<T>>>>,
@@ -243,7 +268,7 @@ pub struct StridedLayout {
 /// An address is not assumed to be CPU-dereferenceable.
 #[derive(Clone, Debug)]
 pub struct MemoryView {
-    info: ArrayInfo,
+    info: ArrayInfoBuilder,
     address: Option<NonNull<u8>>,
     extent: Option<usize>,
     layout: StridedLayout,
@@ -265,7 +290,7 @@ impl MemoryView {
     /// Pass a null address only for an empty view. If `extent` is supplied, it
     /// bounds the allocation starting at `address`.
     pub unsafe fn new(
-        info: ArrayInfo,
+        info: ArrayInfoBuilder,
         address: *mut u8,
         extent: Option<usize>,
         layout: StridedLayout,
@@ -286,7 +311,7 @@ impl MemoryView {
         Ok(view)
     }
 
-    pub fn info(&self) -> &ArrayInfo {
+    pub fn info(&self) -> &ArrayInfoBuilder {
         &self.info
     }
     pub fn layout(&self) -> &StridedLayout {
@@ -307,7 +332,7 @@ impl MemoryView {
 /// for the whole array. A local view can coexist with its owning runtime ID.
 #[derive(Clone, Debug)]
 pub enum ShardStorage {
-    Host(HostBuffer),
+    Host(LocalArray),
     Local {
         view: MemoryView,
         allocation: Option<AllocationRef>,
@@ -326,21 +351,21 @@ pub struct Shard {
 }
 
 #[derive(Clone, Debug)]
-pub struct DataHandle(Arc<ArrayStorage>);
+pub struct ArrayHandle(Arc<ArrayStorage>);
 
 #[derive(Debug)]
 struct ArrayStorage {
-    info: ArrayInfo,
+    info: ArrayInfoBuilder,
     shards: Vec<Shard>,
     whole: Option<AllocationRef>,
 }
 
-impl DataHandle {
-    pub fn new(storage: HostBuffer) -> Self {
+impl ArrayHandle {
+    pub fn new(storage: LocalArray) -> Self {
         Self::from_host_on(storage, HostId::local())
     }
 
-    pub fn from_host_on(storage: HostBuffer, host: HostId) -> Self {
+    pub fn from_host_on(storage: LocalArray, host: HostId) -> Self {
         let info = storage.info.clone();
         Self::single(
             info,
@@ -351,7 +376,7 @@ impl DataHandle {
     }
 
     pub fn single(
-        info: ArrayInfo,
+        info: ArrayInfoBuilder,
         location: MemoryLocation,
         storage: ShardStorage,
     ) -> io::Result<Self> {
@@ -371,7 +396,7 @@ impl DataHandle {
     /// `whole` can retain a distributed array for which only placement (and
     /// possibly some local views) is exposed. No transport is implied.
     pub fn from_shards(
-        info: ArrayInfo,
+        info: ArrayInfoBuilder,
         shards: Vec<Shard>,
         whole: Option<AllocationRef>,
     ) -> io::Result<Self> {
@@ -446,10 +471,10 @@ impl DataHandle {
         })))
     }
 
-    pub fn info(&self) -> ArrayInfo {
+    pub fn info(&self) -> ArrayInfoBuilder {
         self.0.info.clone()
     }
-    pub fn array_info(&self) -> &ArrayInfo {
+    pub fn array_info(&self) -> &ArrayInfoBuilder {
         &self.0.info
     }
     pub fn shards(&self) -> &[Shard] {
@@ -471,8 +496,8 @@ impl DataHandle {
                 "the owner has not supplied a per-shard reference",
             ));
         }
-        let info = ArrayInfo::new(
-            crate::Shape::fixed(shard.bounds.iter().map(|r| r.len())),
+        let info = ArrayInfoBuilder::new(
+            crate::ShapeBuilder::fixed(shard.bounds.iter().map(|r| r.len())),
             self.array_info().dtype(),
         );
         Self::single(info, shard.location.clone(), shard.storage.clone())
@@ -484,8 +509,8 @@ impl DataHandle {
         shard
             .bounds
             .iter()
-            .zip(self.array_info().shape().dims())
-            .all(|(r, dim)| r.start == 0 && *dim == Dim::Fixed(r.end))
+            .zip(self.array_info().shape().iter())
+            .all(|(r, dim)| r.start == 0 && dim == Dim::Fixed(r.end))
             .then_some(shard)
     }
 
@@ -498,17 +523,74 @@ impl DataHandle {
             })
     }
 
+    /// Read the logical array into packed, local storage.
+    pub async fn fetch(&self) -> io::Result<LocalArray> {
+        if let Some(Shard {
+            storage: ShardStorage::Host(host),
+            ..
+        }) = self.single_shard()
+        {
+            return Ok(host.clone());
+        }
+        let handle = self.clone();
+        crate::device::run_blocking("gnx-fetch", move || handle.fetch_blocking()).await
+    }
+
+    fn fetch_blocking(&self) -> io::Result<LocalArray> {
+        if let Some(fetch) = self.single_allocation().and_then(|r| r.fetch.as_ref()) {
+            let local = fetch(self)?;
+            if local.info() != self.array_info() {
+                return Err(invalid("readback metadata mismatch"));
+            }
+            return Ok(local);
+        }
+        if self.single_shard().is_some() {
+            return self.to_host();
+        }
+        let dims = dimensions(self.array_info())?;
+        let width = scalar_width(self.array_info().dtype());
+        LocalArray::try_fill(self.info(), |out| {
+            let mut copied = 0;
+            let mut seen = Vec::new();
+            for (i, shard) in self.shards().iter().enumerate() {
+                if seen.contains(&&shard.bounds) {
+                    continue;
+                }
+                let local = match self.shard_data(i).and_then(|part| part.fetch_blocking()) {
+                    Ok(local) => local,
+                    Err(e) if e.kind() == ErrorKind::Unsupported => continue,
+                    Err(e) => return Err(e),
+                };
+                seen.push(&shard.bounds);
+                for (mut index, bytes) in local.bytes().chunks_exact(width).enumerate() {
+                    let (mut offset, mut stride) = (0, 1);
+                    for (bound, &dim) in shard.bounds.iter().zip(&dims).rev() {
+                        offset += (bound.start + index % bound.len()) * stride;
+                        index /= bound.len();
+                        stride *= dim;
+                    }
+                    out[offset * width..(offset + 1) * width].copy_from_slice(bytes);
+                }
+                copied += local.bytes().len();
+            }
+            if copied != out.len() {
+                return Err(unsupported("not all shards can be fetched"));
+            }
+            Ok(())
+        })
+    }
+
     /// Access an existing packed host allocation or explicitly create a packed
     /// copy of an addressable CPU view. Never invokes a runtime or transport.
-    pub fn to_host(&self) -> io::Result<HostBuffer> {
+    pub fn to_host(&self) -> io::Result<LocalArray> {
         self.host_buffer(TransferPolicy::AllowCopy)
     }
 
-    pub fn into_host(self, policy: TransferPolicy) -> io::Result<HostBuffer> {
+    pub fn into_host(self, policy: TransferPolicy) -> io::Result<LocalArray> {
         self.host_buffer(policy)
     }
 
-    fn host_buffer(&self, policy: TransferPolicy) -> io::Result<HostBuffer> {
+    fn host_buffer(&self, policy: TransferPolicy) -> io::Result<LocalArray> {
         match self.single_shard().map(|s| &s.storage) {
             Some(ShardStorage::Host(host)) => Ok(host.clone()),
             Some(ShardStorage::Local { view, .. }) if view.host_readable => {
@@ -526,7 +608,7 @@ impl DataHandle {
                         // SAFETY: the view was checked and the lease keeps it alive.
                         unsafe { view.address.unwrap().add(view.layout.byte_offset) }
                     };
-                    return Ok(HostBuffer {
+                    return Ok(LocalArray {
                         info: self.info(),
                         bytes: HostBytes::Leased {
                             address,
@@ -565,7 +647,7 @@ impl DataHandle {
                         }
                     }
                 }
-                HostBuffer::new(self.info(), bytes)
+                LocalArray::new(self.info(), bytes)
             }
             _ => Err(unsupported(
                 "array has no directly accessible single host allocation",
@@ -574,13 +656,13 @@ impl DataHandle {
     }
 }
 
-impl Display for DataHandle {
+impl Display for ArrayHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "ArrayStorage({})", self.array_info())
     }
 }
 
-impl ConcreteValue for DataHandle {
+impl ConcreteValue for ArrayHandle {
     fn to_info(&self) -> VarInfo {
         VarInfo::new(self.info())
     }
@@ -650,13 +732,32 @@ unsafe impl Sync for HostBytes {}
 
 /// A packed, little-endian host view. Cloning retains its allocation.
 #[derive(Clone, Debug)]
-pub struct HostBuffer {
-    info: ArrayInfo,
+pub struct LocalArray {
+    info: ArrayInfoBuilder,
     bytes: HostBytes,
 }
 
-impl HostBuffer {
-    pub fn new(info: ArrayInfo, bytes: Vec<u8>) -> io::Result<Self> {
+impl LocalArray {
+    /// Extract the sole element, converting only if its value is exactly representable.
+    pub fn item<T: crate::FromItem>(&self) -> io::Result<T> {
+        let dtype = self.info.dtype();
+        if self.bytes().len() != scalar_width(dtype) {
+            return Err(invalid("item requires exactly one element"));
+        }
+        let scalar = crate::Scalar::read_item(dtype, self.bytes())
+            .ok_or_else(|| invalid("unsupported item dtype or invalid scalar"))?;
+        let scalar = match scalar {
+            crate::Scalar::Bool(v) if T::DTYPE != DType::Bool => crate::Scalar::UInt(v.into()),
+            scalar => scalar,
+        };
+        scalar
+            .exact(T::DTYPE)
+            .ok()
+            .and_then(T::from_scalar)
+            .ok_or_else(|| invalid("item is not exactly representable in requested Rust type"))
+    }
+
+    pub fn new(info: ArrayInfoBuilder, bytes: Vec<u8>) -> io::Result<Self> {
         if volume(&dimensions(&info)?)?.checked_mul(scalar_width(info.dtype())) != Some(bytes.len())
         {
             return Err(invalid(
@@ -673,7 +774,7 @@ impl HostBuffer {
     }
 
     /// Make one snapshot in storage aligned for CPU runtime imports.
-    pub fn copy_from_slice(info: ArrayInfo, source: &[u8]) -> io::Result<Self> {
+    pub fn copy_from_slice(info: ArrayInfoBuilder, source: &[u8]) -> io::Result<Self> {
         if source.len() != Self::packed_len(&info)? {
             return Err(invalid(
                 "packed byte count does not match fixed array metadata",
@@ -687,7 +788,7 @@ impl HostBuffer {
 
     /// Copy the common origin-aligned rectangle, zero-filling new elements.
     /// Used when crossing a backend boundary with bounded storage.
-    pub fn resize_prefix(&self, target: ArrayInfo) -> io::Result<Self> {
+    pub fn resize_prefix(&self, target: ArrayInfoBuilder) -> io::Result<Self> {
         let src = dimensions(self.info())?;
         let dst = dimensions(&target)?;
         if self.info().dtype() != target.dtype() || src.len() != dst.len() {
@@ -721,7 +822,7 @@ impl HostBuffer {
         })
     }
 
-    fn packed_len(info: &ArrayInfo) -> io::Result<usize> {
+    fn packed_len(info: &ArrayInfoBuilder) -> io::Result<usize> {
         volume(&dimensions(info)?)?
             .checked_mul(scalar_width(info.dtype()))
             .ok_or_else(|| invalid("packed byte count overflow"))
@@ -730,7 +831,7 @@ impl HostBuffer {
     /// Fill aligned storage before publishing it as immutable. The destination
     /// is initialized to zero and may only be written during `fill`.
     pub fn try_fill<E: From<io::Error>>(
-        info: ArrayInfo,
+        info: ArrayInfoBuilder,
         fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
     ) -> Result<Self, E> {
         let mut bytes = AlignedBytes::new(Self::packed_len(&info)?)?;
@@ -744,7 +845,7 @@ impl HostBuffer {
         })
     }
 
-    pub fn info(&self) -> &ArrayInfo {
+    pub fn info(&self) -> &ArrayInfoBuilder {
         &self.info
     }
 
@@ -785,15 +886,10 @@ pub(crate) fn unsupported(message: &'static str) -> io::Error {
     io::Error::new(ErrorKind::Unsupported, message)
 }
 
-pub(crate) fn dimensions(info: &ArrayInfo) -> io::Result<Vec<usize>> {
-    info.shape()
-        .dims()
-        .iter()
-        .map(|dim| match dim {
-            Dim::Fixed(size) => Ok(*size),
-            _ => Err(invalid("concrete arrays require fixed dimensions")),
-        })
-        .collect()
+pub(crate) fn dimensions(info: &ArrayInfoBuilder) -> io::Result<Vec<usize>> {
+    info.try_dims()
+        .map(<[_]>::to_vec)
+        .ok_or_else(|| invalid("concrete arrays require fixed dimensions"))
 }
 
 fn volume(dims: &[usize]) -> io::Result<usize> {

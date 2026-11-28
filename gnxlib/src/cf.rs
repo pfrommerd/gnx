@@ -5,11 +5,12 @@
 //! `TraceContext`, with placeholders that have the metadata of the operand
 //! leaves. Values used from outside the region become its captures.
 
-use gnx::array::{Array, ArrayInfo, DType, Dim, Shape};
-use gnx::buffer::{DataHandle, HostBuffer};
+use gnx::array::{Array, ArrayInfoBuilder, DType, Dim, ShapeBuilder};
+use gnx::buffer::{ArrayHandle, LocalArray};
 use gnx::expr::{Capture, CellTrace, ObjectTracer, Trace, TraceContext, VarInfo};
 use gnx::graph::util::{GraphExt, IterSource};
 use gnx::graph::{Builder, Graph, GraphContext, GraphEq, GraphEqContext, Of, SourceError};
+use gnx::AsShape;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyInt, PyTuple};
@@ -86,9 +87,9 @@ fn selector(value: &Bound<'_, PyAny>, dtype: DType) -> PyResult<Trace> {
             "expected a scalar {expected} array"
         )));
     };
-    let info = ArrayInfo::new(Shape::fixed([]), dtype);
-    let host = HostBuffer::copy_from_slice(info, &bytes)?;
-    Ok(Array::from_data(DataHandle::new(host))
+    let info = ArrayInfoBuilder::new(ShapeBuilder::fixed([]), dtype);
+    let host = LocalArray::copy_from_slice(info, &bytes)?;
+    Ok(Array::from_data(ArrayHandle::new(host))
         .tracer()
         .trace_ref()
         .clone())
@@ -249,12 +250,13 @@ pub fn while_loop<'py>(
 /// The metadata of one slice along the leading axis.
 fn slice_info(trace: &Trace) -> PyResult<VarInfo> {
     let error = || PyTypeError::new_err("scan xs must be arrays with a fixed leading axis");
-    let array = ArrayInfo::from_info(trace.info()).ok_or_else(error)?;
-    let [Dim::Fixed(_), tail @ ..] = array.shape().dims() else {
+    let array = ArrayInfoBuilder::from_info(trace.info()).ok_or_else(error)?;
+    let mut tail = array.shape().iter();
+    let Some(Dim::Fixed(_)) = tail.next() else {
         return Err(error());
     };
-    Ok(VarInfo::new(ArrayInfo::new(
-        tail.iter().copied().collect::<gnx::Shape>(),
+    Ok(VarInfo::new(ArrayInfoBuilder::new(
+        tail.collect::<gnx::ShapeBuilder>(),
         array.dtype(),
     )))
 }

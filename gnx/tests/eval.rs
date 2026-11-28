@@ -7,8 +7,8 @@ use std::sync::{
 };
 use std::task::{Context, Poll, Waker};
 
-use gnx::array::{ArrayInfo, ArrayRef, DType, Shape};
-use gnx::buffer::{DataHandle, HostBuffer};
+use gnx::array::{ArrayInfoBuilder, ArrayRef, DType, ShapeBuilder};
+use gnx::buffer::{ArrayHandle, LocalArray};
 use gnx::expr::{Invocation, RootExpr, Value};
 use gnx::{Array, Device, Eval, EvalError, EvalPlanError, ExecOpts, Graph};
 
@@ -16,12 +16,12 @@ fn array(n: i32) -> Array {
     Array::from_data(buffer(n))
 }
 
-fn buffer(n: i32) -> DataHandle {
-    let info = ArrayInfo::new(Shape::fixed([]), DType::I32);
-    DataHandle::new(HostBuffer::new(info, n.to_le_bytes().to_vec()).unwrap())
+fn buffer(n: i32) -> ArrayHandle {
+    let info = ArrayInfoBuilder::new(ShapeBuilder::fixed([]), DType::I32);
+    ArrayHandle::new(LocalArray::new(info, n.to_le_bytes().to_vec()).unwrap())
 }
 
-fn number(data: &DataHandle) -> i32 {
+fn number(data: &ArrayHandle) -> i32 {
     i32::from_le_bytes(data.to_host().unwrap().bytes().try_into().unwrap())
 }
 
@@ -52,16 +52,12 @@ struct MockDevice {
 }
 
 impl Device for MockDevice {
-    async fn upload(
+    async fn put_with(
         &self,
-        data: &DataHandle,
-        policy: gnx::buffer::TransferPolicy,
-    ) -> io::Result<DataHandle> {
-        Ok(DataHandle::new(data.clone().into_host(policy)?))
-    }
-
-    async fn download(&self, data: &DataHandle) -> io::Result<HostBuffer> {
-        data.to_host()
+        local: &LocalArray,
+        _policy: gnx::buffer::TransferPolicy,
+    ) -> io::Result<ArrayHandle> {
+        Ok(ArrayHandle::new(local.clone()))
     }
 
     // Device-specific iterable: it needn't be Vec<Value>.
@@ -85,7 +81,12 @@ impl Device for MockDevice {
             .closure_inputs()
             .chain(expr.inputs())
             .zip(args)
-            .map(|(param, value)| (param.var(), number(value.downcast::<DataHandle>().unwrap())))
+            .map(|(param, value)| {
+                (
+                    param.var(),
+                    number(value.downcast::<ArrayHandle>().unwrap()),
+                )
+            })
             .collect();
         for eqn in expr.eqns() {
             let [left, right] = eqn.inputs() else {

@@ -1,6 +1,6 @@
 use anyhash::{Hash, HasherWrite};
 
-use gnx_base::{Array, ArrayInfo, ArrayRef};
+use gnx_base::{Array, ArrayRef};
 use gnx_expr::{CellKey, CellTrace, ObjectTracer, Trace, TracerKey};
 
 use super::hash::CoreHash;
@@ -120,5 +120,4 @@ impl_trace_traits!(CellTrace, CellKey::from);
 impl_trace_traits!(ObjectTracer, object_identity);
 impl_trace_traits!(Array, array_identity);
 impl_trace_traits!(ArrayRef, array_cell_identity);
-impl_trace_traits!(ArrayInfo, ArrayInfo::clone);
 impl_trace_traits!(gnx_base::DType, gnx_base::DType::clone);

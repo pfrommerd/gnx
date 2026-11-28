@@ -1,6 +1,7 @@
-use gnx_base::{Array, ArrayInfo, ArrayRef, DType, Shape};
+use gnx_base::{Array, ArrayInfoBuilder, ArrayRef, DType, ShapeBuilder};
 use gnx_expr::{
-    Capture, CellKey, HInstr, Invocation, ObjectTracer, TraceContext, Tracer, TracerKey, VarInfo,
+    Capture, CellKey, HInstr, Invocation, ObjectTracer, TraceContext, Tracer, TracerKey,
+    VarInfo,
 };
 use gnx_transforms::{Callable, TryCallable, jit};
 use std::cell::Cell;
@@ -8,7 +9,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
 fn array() -> Array {
-    Tracer::<Array>::placeholder(VarInfo::new(ArrayInfo::new(Shape::fixed([4]), DType::F32))).into()
+    Tracer::<Array>::placeholder(VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed([4]),
+        DType::F32,
+    )))
+    .into()
 }
 fn same(a: &Array, b: &Array) {
     assert_eq!(
@@ -211,9 +216,9 @@ fn fresh_returned_cells_keep_aliases_but_are_fresh_per_call() {
 #[test]
 fn nested_jit_records_a_high_level_call_in_the_enclosing_capture() {
     let outer = TraceContext::enter();
-    let target = ArrayRef::from(gnx_expr::CellTracer::<Array>::placeholder(VarInfo::new(
-        ArrayInfo::new(Shape::fixed([4]), DType::F32),
-    )));
+    let target = ArrayRef::from(gnx_expr::CellTracer::<Array>::placeholder(
+        VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([4]), DType::F32)),
+    ));
     let replacement = array();
     let inner = jit(|cell: ArrayRef, value: Array| {
         cell.set(value.into_tracer());
@@ -448,8 +453,11 @@ fn nested_jit_threads_local_cell_state_and_retains_update_only_calls() {
 #[test]
 fn trace_cache_distinguishes_static_fields_and_ordered_leaf_metadata() {
     fn sized(n: usize) -> Array {
-        Tracer::<Array>::placeholder(VarInfo::new(ArrayInfo::new(Shape::fixed([n]), DType::F32)))
-            .into()
+        Tracer::<Array>::placeholder(VarInfo::new(ArrayInfoBuilder::new(
+            ShapeBuilder::fixed([n]),
+            DType::F32,
+        )))
+        .into()
     }
     let calls = Cell::new(0);
     let f = jit(|a: Array, b: Array, label: u32| {
@@ -458,8 +466,8 @@ fn trace_cache_distinguishes_static_fields_and_ordered_leaf_metadata() {
     });
     let invoke = |a, b, label| {
         let (out_a, out_b, out_label) = f.invoke((sized(a), sized(b), label));
-        assert_eq!(out_a.shape(), Shape::fixed([a]));
-        assert_eq!(out_b.shape(), Shape::fixed([b]));
+        assert_eq!(out_a.shape(), &ShapeBuilder::fixed([a]));
+        assert_eq!(out_b.shape(), &ShapeBuilder::fixed([b]));
         assert_eq!(out_label, label);
     };
     invoke(2, 3, 1);

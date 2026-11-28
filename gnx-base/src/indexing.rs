@@ -1,6 +1,6 @@
 //! Fixed-shape array indexing. Omitted trailing axes are full slices.
 use crate::{
-    Array, ArrayInfo, ArrayRef, DType, invoke_array,
+    Array, ArrayInfoBuilder, ArrayRef, DType, invoke_array,
     ops::{creation::constant, indexing::*, signature},
 };
 use gnx_expr::LoweringError;
@@ -90,7 +90,9 @@ struct Window {
 }
 impl Window {
     fn parse(x: &Array, idx: impl IntoIndex) -> Result<Self> {
-        let d = x.fixed_dims()?;
+        let d = x
+            .try_dims()
+            .ok_or_else(|| signature("operation requires fixed dimensions"))?;
         let selectors = idx.into_index();
         if selectors.len() > d.len() {
             return Err(signature("too many indices"));
@@ -102,7 +104,7 @@ impl Window {
             tensor: None,
             sliced: false,
         };
-        for n in d {
+        for &n in d {
             let mut keep = true;
             let (a, b) = match iter.next().unwrap_or_else(|| (..).into()) {
                 AxisIndex::Tensor(idx) => {
@@ -157,7 +159,7 @@ impl Array {
             invoke_array(
                 slice(&w.ranges),
                 &[self],
-                &ArrayInfo::new(shape, self.dtype()),
+                &ArrayInfoBuilder::new(shape, self.dtype()),
             )
         } else {
             self.clone()
@@ -176,8 +178,14 @@ impl Array {
     }
     /// Gather along an explicit axis. Runtime indices must be nonnegative and in bounds.
     pub fn try_take(&self, indices: &Array, axis: usize) -> Result<Array> {
-        let mut sizes = self.fixed_dims()?;
-        let mut ix = indices.fixed_dims()?;
+        let mut sizes = self
+            .try_dims()
+            .ok_or_else(|| signature("operation requires fixed dimensions"))?
+            .to_vec();
+        let mut ix = indices
+            .try_dims()
+            .ok_or_else(|| signature("operation requires fixed dimensions"))?
+            .to_vec();
         if axis >= sizes.len() || !matches!(indices.dtype(), DType::I32 | DType::I64) {
             return Err(signature("take requires a valid axis and I32/I64 indices"));
         }
@@ -187,7 +195,7 @@ impl Array {
             return Ok(invoke_array(
                 crate::ops::zeros_op(),
                 &[],
-                &ArrayInfo::new(out, self.dtype()),
+                &ArrayInfoBuilder::new(out, self.dtype()),
             ));
         }
         if sizes[axis] == 0 {
@@ -212,7 +220,7 @@ impl Array {
         Ok(invoke_array(
             gather(p),
             &[self, &indices.reshape(ix)],
-            &ArrayInfo::new(out, self.dtype()),
+            &ArrayInfoBuilder::new(out, self.dtype()),
         ))
     }
     #[track_caller]
@@ -225,7 +233,12 @@ impl Array {
         if w.tensor.is_some() {
             return Err(signature("tensor-indexed writes are not supported"));
         }
-        if value.dtype() != self.dtype() || value.fixed_dims()? != w.shape {
+        if value.dtype() != self.dtype()
+            || value
+                .try_dims()
+                .ok_or_else(|| signature("operation requires fixed dimensions"))?
+                != w.shape
+        {
             return Err(signature("indexed update shape or dtype mismatch"));
         }
         let sizes = w.ranges.iter().map(|(a, b, _)| b - a).collect::<Vec<_>>();
@@ -243,7 +256,7 @@ impl Array {
                 invoke_array(
                     constant(i64::try_from(a).expect("slice offset exceeds I64")),
                     &[],
-                    &ArrayInfo::new((), DType::I64),
+                    &ArrayInfoBuilder::new((), DType::I64),
                 )
             })
             .collect::<Vec<_>>();
@@ -252,7 +265,7 @@ impl Array {
         Ok(invoke_array(
             dynamic_update_slice(),
             &args,
-            &ArrayInfo::new(self.shape(), self.dtype()),
+            &ArrayInfoBuilder::new(self.shape(), self.dtype()),
         ))
     }
     #[track_caller]

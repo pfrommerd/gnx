@@ -1,5 +1,5 @@
-use gnx::array::{Array, ArrayInfo, ArrayRef, DType, Dim, Shape};
-use gnx::buffer::{DataHandle, HostBuffer};
+use gnx::array::{Array, ArrayInfoBuilder, ArrayRef, AsShape, DType, Dim, ShapeBuilder};
+use gnx::buffer::{ArrayHandle, LocalArray};
 use gnx::expr::{CellTracer, Invocation, ObjectTracer, TraceContext, Tracer, VarInfo};
 use numpy::npyffi::{NpyTypes, NPY_ARRAY_CARRAY, NPY_TYPES, PY_ARRAY_API};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
@@ -15,7 +15,7 @@ pub struct PyArray(pub(crate) Array);
 impl PyArray {
     #[getter]
     fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        shape_tuple(py, &self.0.shape())
+        shape_tuple(py, self.0.shape())
     }
 
     #[getter]
@@ -93,7 +93,7 @@ impl PyArrayRef {
 
     #[getter]
     fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        shape_tuple(py, self.info().shape())
+        shape_tuple(py, self.0.shape())
     }
 
     #[getter]
@@ -111,7 +111,7 @@ pub fn placeholder(shape: Vec<usize>, dtype: &str) -> PyResult<PyArray> {
         ));
     }
     let dtype = parse_dtype(dtype)?;
-    let info = VarInfo::new(ArrayInfo::new(Shape::fixed(shape), dtype));
+    let info = VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed(shape), dtype));
     Ok(PyArray(Tracer::<Array>::placeholder(info).into()))
 }
 
@@ -122,9 +122,9 @@ pub fn from_host_bytes(
     dtype: &str,
     bytes: &Bound<'_, PyBytes>,
 ) -> PyResult<PyArray> {
-    let info = ArrayInfo::new(Shape::fixed(shape), parse_dtype(dtype)?);
-    let host = HostBuffer::copy_from_slice(info, bytes.as_bytes())?;
-    Ok(PyArray(Array::from_data(DataHandle::new(host))))
+    let info = ArrayInfoBuilder::new(ShapeBuilder::fixed(shape), parse_dtype(dtype)?);
+    let host = LocalArray::copy_from_slice(info, bytes.as_bytes())?;
+    Ok(PyArray(Array::from_data(ArrayHandle::new(host))))
 }
 
 /// Snapshot a NumPy ndarray directly into aligned GNX storage, including
@@ -144,7 +144,7 @@ pub fn from_numpy_array(source: &Bound<'_, PyUntypedArray>) -> PyResult<PyArray>
     }
     let dtype = parse_dtype(&source_dtype.getattr("name")?.extract::<String>()?)?;
     let shape = source.shape();
-    let info = ArrayInfo::new(Shape::fixed(shape.iter().copied()), dtype);
+    let info = ArrayInfoBuilder::new(ShapeBuilder::fixed(shape.iter().copied()), dtype);
     let mut dims = shape
         .iter()
         .map(|&n| isize::try_from(n).map_err(|_| PyValueError::new_err("NumPy dimension overflow")))
@@ -158,7 +158,7 @@ pub fn from_numpy_array(source: &Bound<'_, PyUntypedArray>) -> PyResult<PyArray>
         let ptr = PY_ARRAY_API.PyArray_DescrNewByteorder(py, descriptor.as_dtype_ptr(), b'<' as _);
         Bound::from_owned_ptr_or_err(py, ptr.cast())?.cast_into_unchecked::<PyArrayDescr>()
     };
-    let host = HostBuffer::try_fill(info, |bytes| -> PyResult<()> {
+    let host = LocalArray::try_fill(info, |bytes| -> PyResult<()> {
         // SAFETY: a temporary base ndarray views the entire aligned buffer.
         // It doesn't own the bytes or escape. Only NumPy's C copy routine
         // receives it, and the view is dropped before storage is published.
@@ -183,7 +183,7 @@ pub fn from_numpy_array(source: &Bound<'_, PyUntypedArray>) -> PyResult<PyArray>
         }
         Ok(())
     })?;
-    Ok(PyArray(Array::from_data(DataHandle::new(host))))
+    Ok(PyArray(Array::from_data(ArrayHandle::new(host))))
 }
 
 /// Create a mutable cell initialized with the array x.
@@ -193,8 +193,9 @@ pub fn new_ref(x: &PyArray) -> PyArrayRef {
 }
 
 impl PyArrayRef {
-    fn info(&self) -> ArrayInfo {
-        ArrayInfo::from_info(self.0.tracer().cell_ref().type_info()).expect("typed array cell")
+    fn info(&self) -> ArrayInfoBuilder {
+        ArrayInfoBuilder::from_info(self.0.tracer().cell_ref().type_info())
+            .expect("typed array cell")
     }
 }
 
@@ -240,11 +241,11 @@ pub(crate) fn wrap_tracer(py: Python<'_>, tracer: ObjectTracer) -> PyResult<Boun
     }
 }
 
-fn shape_tuple<'py>(py: Python<'py>, shape: &Shape) -> PyResult<Bound<'py, PyTuple>> {
+fn shape_tuple<'py>(py: Python<'py>, shape: &gnx::Shape) -> PyResult<Bound<'py, PyTuple>> {
     PyTuple::new(
         py,
-        shape.dims().iter().map(|dim| match dim {
-            Dim::Fixed(n) => Some(*n),
+        shape.iter().map(|dim| match dim {
+            Dim::Fixed(n) => Some(n),
             _ => None,
         }),
     )

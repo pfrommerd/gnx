@@ -1,5 +1,5 @@
 use gnx::{
-    Array, Graph, Shape,
+    Array, Graph, ShapeBuilder,
     array::{ArrayRef, DType},
     lax, nn,
     nn::activations::{sigmoid, silu},
@@ -122,8 +122,7 @@ fn delta_rule(
     state: Array,
 ) -> (Array, Array) {
     let [h, d, f]: [usize; 3] = state
-        .fixed_dims()
-        .unwrap()
+        .dims()
         .try_into()
         .expect("delta state is [heads, key_dim, value_dim]");
     let head_dot = gnx::map!(|x: Array, matrix: Array| np::dot(&x, &matrix));
@@ -164,7 +163,7 @@ impl Config {
             let a = w
                 .get(&name)
                 .ok_or_else(|| format!("missing weight {name}"))?;
-            if !a.fixed_dims().is_ok_and(|dims| dims == s) {
+            if !a.try_dims().is_some_and(|dims| dims == s) {
                 return Err(format!("{name}: expected {s:?}, got {:?}", a.shape()));
             }
             Ok(())
@@ -221,7 +220,7 @@ impl FullAttention {
     fn rope(&self, x: &Array, pos: &Array) -> Array {
         let d = self.head_dim;
         let r = self.rotary_dim;
-        let heads = x.fixed_dims().expect("fixed attention head count")[0];
+        let heads = x.dims()[0];
         let prefix = x.at((.., ..r)).reshape([1, 1, heads, r]);
         let rotated = self
             .rotary
@@ -294,7 +293,7 @@ impl DeltaAttention {
             let x = qkv.at(start..start + kd).reshape([kh, d]);
             // Delta-rule keys and queries use L2 normalization, not RMSNorm.
             let x = &x * lax::rsqrt(&(np::sum(&(&x * &x), -1).reshape([kh, 1]) + 1e-6));
-            lax::broadcast_in_dim(&x, Shape::fixed([kh, h / kh, d]), &[0, 2]).reshape([h, d])
+            lax::broadcast_in_dim(&x, ShapeBuilder::fixed([kh, h / kh, d]), &[0, 2]).reshape([h, d])
         };
         let q = heads(0) * (d as f64).sqrt().recip();
         let k = heads(kd);
@@ -374,7 +373,7 @@ impl Model {
                     )
                 } else {
                     let kernel = weight("linear_attn.conv1d.weight").astype(DType::F32);
-                    let channels = kernel.fixed_dims().expect("validated convolution kernel")[0];
+                    let channels = kernel.dims()[0];
                     (
                         None,
                         Some(DeltaAttention {

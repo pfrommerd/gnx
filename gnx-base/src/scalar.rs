@@ -1,6 +1,6 @@
 //! Rust scalar types and exact, archivable constant payloads.
 use crate::{
-    Array, ArrayInfo, ArrayRef, DType, invoke_array,
+    Array, ArrayInfoBuilder, ArrayRef, DType, invoke_array,
     ops::{self, signature},
 };
 use gnx_expr::LoweringError;
@@ -14,6 +14,49 @@ mod sealed {
 pub trait AsDType: sealed::Sealed {
     const DTYPE: DType;
 }
+/// A Rust scalar that can be read from a packed, little-endian array.
+pub trait FromItem: AsDType + Sized {
+    #[doc(hidden)]
+    fn read_item(bytes: &[u8]) -> Option<Self>;
+    #[doc(hidden)]
+    fn from_scalar(value: Scalar) -> Option<Self>;
+}
+macro_rules! read_items {
+    ($variant:ident, $convert:expr; $($ty:ty),+ $(,)?) => {$(
+        impl FromItem for $ty {
+            fn from_scalar(value: Scalar) -> Option<Self> {
+                let Scalar::$variant(v) = value else { return None; };
+                ($convert)(v)
+            }
+            fn read_item(bytes: &[u8]) -> Option<Self> {
+                Some(Self::from_le_bytes(bytes.try_into().ok()?))
+            }
+        }
+    )+};
+}
+read_items!(Int, |v| Self::try_from(v).ok(); i8, i16, i32, i64, isize);
+read_items!(UInt, |v| Self::try_from(v).ok(); u8, u16, u32, u64, usize);
+read_items!(F16, |v| Some(Self::from_bits(v)); f16);
+read_items!(BF16, |v| Some(Self::from_bits(v)); bf16);
+read_items!(F32, Some; f32);
+read_items!(F64, Some; f64);
+impl FromItem for bool {
+    fn from_scalar(value: Scalar) -> Option<Self> {
+        if let Scalar::Bool(v) = value {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    fn read_item(bytes: &[u8]) -> Option<Self> {
+        match bytes {
+            [0] => Some(false),
+            [1] => Some(true),
+            _ => None,
+        }
+    }
+}
+
 /// Rust values that can be embedded in a traced scalar constant without loss.
 pub trait IntoScalar: AsDType + Copy {
     fn into_scalar(self) -> Scalar;
@@ -63,6 +106,18 @@ scalar_types! {isize=>I32:Int(|v:isize|v as i64), usize=>U32:UInt(|v:usize|v as 
 scalar_types! {isize=>I16:Int(|v:isize|v as i64), usize=>U16:UInt(|v:usize|v as u64)}
 
 impl Scalar {
+    pub(crate) fn read_item(dtype: DType, bytes: &[u8]) -> Option<Self> {
+        macro_rules! decode {
+            ($($kind:ident => $ty:ty),*) => { match dtype {
+                $(DType::$kind => <$ty>::read_item(bytes).map(IntoScalar::into_scalar),)*
+                _ => None,
+            } };
+        }
+        decode!(Bool => bool, I8 => i8, I16 => i16, I32 => i32, I64 => i64,
+                U8 => u8, U16 => u16, U32 => u32, U64 => u64,
+                F16 => f16, BF16 => bf16, F32 => f32, F64 => f64)
+    }
+
     fn integer(self) -> Option<i128> {
         match self {
             Self::Int(v) => Some(v.into()),
@@ -214,7 +269,7 @@ impl Array {
         invoke_array(
             ops::creation::scalar_op(value),
             &[],
-            &ArrayInfo::new((), dtype),
+            &ArrayInfoBuilder::new((), dtype),
         )
     }
     /// Create an exactly representable constant with an explicit result dtype.
@@ -231,7 +286,7 @@ impl Array {
         Ok(invoke_array(
             ops::convert_element_type_op(),
             &[self],
-            &ArrayInfo::new(self.shape(), dtype),
+            &ArrayInfoBuilder::new(self.shape(), dtype),
         ))
     }
     #[track_caller]

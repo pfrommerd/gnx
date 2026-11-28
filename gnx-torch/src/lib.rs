@@ -13,8 +13,8 @@ use gnx_base::pass::{
 };
 use gnx_expr::{RootExpr, Value};
 use gnx_math::{
-    ArrayInfo, DataHandle, Device, DeviceId, ExecOpts, ExecutionBoundary, HostBuffer, HostId,
-    LocalAllocations, MemoryLocation, ShardStorage, TransferPolicy,
+    ArrayHandle, ArrayInfoBuilder, Device, DeviceId, ExecOpts, ExecutionBoundary, HostId,
+    LocalAllocations, LocalArray, MemoryLocation, ShardStorage, TransferPolicy,
 };
 use gnx_transforms::ExpandTransforms;
 use tch::CModule;
@@ -195,7 +195,7 @@ impl TorchDevice {
         })
     }
 
-    fn resolve(&self, data: &DataHandle) -> io::Result<Option<Tensor>> {
+    fn resolve(&self, data: &ArrayHandle) -> io::Result<Option<Tensor>> {
         let Some(t) = data
             .single_allocation()
             .and_then(|r| self.allocations.resolve(r))
@@ -210,18 +210,17 @@ impl TorchDevice {
         Ok(Some(t))
     }
 
-    fn copy_from_host(&self, data: &DataHandle, policy: TransferPolicy) -> io::Result<Tensor> {
+    fn copy_from_host(&self, host: &LocalArray, policy: TransferPolicy) -> io::Result<Tensor> {
         if policy == TransferPolicy::RequireZeroCopy {
             return Err(unsupported("Torch host import requires AllowCopy"));
         }
-        let host = data.clone().into_host(policy)?;
         let (dims, kind) = lower::layout(host.info())?;
         Tensor::f_from_data_size(host.bytes(), &dims, kind)
             .and_then(|v| v.f_to_device(self.target))
             .map_err(io::Error::other)
     }
 
-    fn retain(&self, t: Tensor, info: ArrayInfo) -> io::Result<DataHandle> {
+    fn retain(&self, t: Tensor, info: ArrayInfoBuilder) -> io::Result<ArrayHandle> {
         lower::check(&t, &info, self.target)?;
         let location = match self.target {
             tch::Device::Cuda(_) => MemoryLocation::Device {
@@ -231,25 +230,21 @@ impl TorchDevice {
             },
             _ => MemoryLocation::host(HostId::local()),
         };
-        DataHandle::single(
+        ArrayHandle::single(
             info,
             location,
-            ShardStorage::Reference(self.allocations.insert(Mutex::new(t))),
+            ShardStorage::Reference(self.allocations.insert(Mutex::new(t)).with_fetch({
+                let device = self.clone();
+                move |handle| device.download_blocking(handle)
+            })),
         )
     }
 
-    pub fn import(&self, data: &DataHandle, policy: TransferPolicy) -> io::Result<DataHandle> {
-        if self.resolve(data)?.is_some() {
-            return Ok(data.clone());
-        }
-        self.retain(self.copy_from_host(data, policy)?, data.info())
-    }
-
-    pub fn download_blocking(&self, data: &DataHandle) -> io::Result<HostBuffer> {
+    fn download_blocking(&self, data: &ArrayHandle) -> io::Result<LocalArray> {
         let Some(t) = self.resolve(data)? else {
             return data.to_host();
         };
-        HostBuffer::try_fill(data.info(), |dst| {
+        LocalArray::try_fill(data.info(), |dst| {
             t.f_resolve_conj()
                 .and_then(|v| v.f_resolve_neg()?.f_copy_data_u8(dst, t.numel()))
                 .map_err(io::Error::other)
@@ -263,7 +258,7 @@ pub struct TorchExecutable {
     signature: Arc<RootExpr>,
     boundary: ExecutionBoundary,
     capacities: std::collections::HashMap<usize, Vec<i64>>,
-    outputs: Vec<ArrayInfo>,
+    outputs: Vec<ArrayInfoBuilder>,
     modules: Arc<Vec<CModule>>,
 }
 
@@ -286,12 +281,14 @@ impl TorchExecutable {
                 let d = if let Ok(buffer) = v.downcast::<gnx_math::BoundedBuffer>() {
                     buffer.storage()
                 } else {
-                    v.downcast::<DataHandle>()
+                    v.downcast::<ArrayHandle>()
                         .map_err(|_| invalid("expected concrete array argument"))?
                 };
                 let tensor = match self.device.resolve(d)? {
                     Some(t) => Ok(t),
-                    None => self.device.copy_from_host(d, opts.transfers),
+                    None => self
+                        .device
+                        .copy_from_host(&d.clone().into_host(opts.transfers)?, opts.transfers),
                 }?;
                 if let Some(cap) = self.capacities.get(&i)
                     && tensor.size() != *cap
@@ -311,7 +308,10 @@ impl TorchExecutable {
             })
             .collect::<io::Result<Vec<_>>>()?;
         for scalar in self.boundary.witness_arguments(&sizes) {
-            inputs.push(self.device.copy_from_host(&scalar?, opts.transfers)?);
+            inputs.push(
+                self.device
+                    .copy_from_host(&scalar?.into_host(opts.transfers)?, opts.transfers)?,
+            );
         }
         let results = if self.modules.len() == 1 && self.outputs.len() > 1 {
             let inputs = inputs
@@ -368,14 +368,16 @@ impl TorchExecutable {
 
 impl Device for TorchDevice {
     type Outputs = Vec<Value>;
-    async fn upload(&self, data: &DataHandle, policy: TransferPolicy) -> io::Result<DataHandle> {
-        let (device, data) = (self.clone(), data.clone());
-        run_blocking("gnx-torch", move || device.import(&data, policy)).await
-    }
-
-    async fn download(&self, data: &DataHandle) -> io::Result<HostBuffer> {
-        let (device, data) = (self.clone(), data.clone());
-        run_blocking("gnx-torch", move || device.download_blocking(&data)).await
+    async fn put_with(
+        &self,
+        local: &LocalArray,
+        policy: TransferPolicy,
+    ) -> io::Result<ArrayHandle> {
+        let (device, local) = (self.clone(), local.clone());
+        run_blocking("gnx-torch", move || {
+            device.retain(device.copy_from_host(&local, policy)?, local.info().clone())
+        })
+        .await
     }
 
     fn execute(

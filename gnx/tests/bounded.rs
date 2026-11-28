@@ -2,9 +2,9 @@
 #![cfg(feature = "examples")]
 use futures_executor::block_on;
 use gnx::{
-    Array, ExecOpts, Shape,
-    array::{ArrayInfo, DType, Dim},
-    buffer::{DataHandle, HostBuffer},
+    Array, ExecOpts, ShapeBuilder,
+    array::{ArrayInfoBuilder, DType, Dim},
+    buffer::{ArrayHandle, LocalArray},
     cache::Cache,
     device::BoundedBuffer,
     expr::{Symbol, Value},
@@ -17,10 +17,10 @@ const COPY: ExecOpts = ExecOpts {
     transfers: gnx::buffer::TransferPolicy::AllowCopy,
 };
 
-fn input(n: usize, values: &[i32]) -> DataHandle {
-    DataHandle::new(
-        HostBuffer::copy_from_slice(
-            ArrayInfo::new(Shape::fixed([2, n]), DType::I32),
+fn input(n: usize, values: &[i32]) -> ArrayHandle {
+    ArrayHandle::new(
+        LocalArray::copy_from_slice(
+            ArrayInfoBuilder::new(ShapeBuilder::fixed([2, n]), DType::I32),
             &values
                 .iter()
                 .flat_map(|v| v.to_le_bytes())
@@ -29,8 +29,8 @@ fn input(n: usize, values: &[i32]) -> DataHandle {
         .unwrap(),
     )
 }
-fn signature(s: u32) -> ArrayInfo {
-    ArrayInfo::new(
+fn signature(s: u32) -> ArrayInfoBuilder {
+    ArrayInfoBuilder::new(
         [
             Dim::Fixed(2),
             Dim::Bounded {
@@ -39,7 +39,7 @@ fn signature(s: u32) -> ArrayInfo {
             },
         ]
         .into_iter()
-        .collect::<Shape>(),
+        .collect::<ShapeBuilder>(),
         DType::I32,
     )
 }
@@ -66,7 +66,7 @@ macro_rules! exercise {
         let (p,_) = f.lower((arg(7),arg(7),arg(8))).unwrap();
         let exec = block_on(d.compile(&p)).unwrap();
         let read = |v: &Value| {
-            block_on(d.download(v.downcast::<DataHandle>().unwrap()))
+            block_on(v.downcast::<ArrayHandle>().unwrap().fetch())
                 .unwrap()
                 .bytes()
                 .chunks_exact(4)
@@ -77,9 +77,9 @@ macro_rules! exercise {
             let other = 3 - n;
             // Nonzero padding must never escape as a logical value, even when the
             // caller supplies device storage instead of a compact host tensor.
-            let backing = block_on(d.upload(&input(3, &[1, 2, 3, 4, 5, 6]), COPY.transfers))
+            let backing = block_on(d.put_with(&input(3, &[1, 2, 3, 4, 5, 6]).to_host().unwrap(), COPY.transfers))
                 .unwrap();
-            let a = Value::new(BoundedBuffer::new(backing, Shape::fixed([2, n])).unwrap());
+            let a = Value::new(BoundedBuffer::new(backing, ShapeBuilder::fixed([2, n])).unwrap());
             let b = Value::new(input(n, &vec![10; 2 * n]));
             let c = Value::new(input(other, &vec![0; 2 * other]));
             let result = exec.run(&[a, b, c], COPY).unwrap();
@@ -91,11 +91,11 @@ macro_rules! exercise {
                 .collect::<Vec<_>>();
             assert_eq!(
                 result[1]
-                    .downcast::<DataHandle>()
+                    .downcast::<ArrayHandle>()
                     .unwrap()
                     .array_info()
                     .shape(),
-                &Shape::fixed([2, n])
+                &ShapeBuilder::fixed([2, n])
             );
             assert_eq!(read(&result[1]), expected);
             assert_eq!(
@@ -109,7 +109,7 @@ macro_rules! exercise {
             let arg = |n| Value::new(input(n, &vec![0; 2 * n]));
             assert!(exec.run(&[arg(a), arg(b), arg(0)], COPY).is_err());
         }
-        let zero=ArrayInfo::new(Shape::fixed([2,0]),DType::I32).with_bounded_axis(1,Symbol::new(0),0).unwrap();
+        let zero=ArrayInfoBuilder::new(ShapeBuilder::fixed([2,0]),DType::I32).with_bounded_axis(1,Symbol::new(0),0).unwrap();
         let (empty,_)=jit(|a:Array|vec![axis_length(&a,1),pad_to_bound(&a)]).lower((Array::placeholder(zero),)).unwrap();
         let out=block_on(d.compile(&empty)).unwrap().run(&[Value::new(input(0,&[]))],COPY).unwrap();
         assert_eq!(read(&out[0]),[0]); assert!(read(&out[1]).is_empty());
@@ -129,7 +129,7 @@ macro_rules! exercise {
 macro_rules! prefix_attention {
     ($device:expr) => {{
         let d = $device;
-        let signature = ArrayInfo::new(Shape::fixed([1, 4, 1, 1]), DType::F32)
+        let signature = ArrayInfoBuilder::new(ShapeBuilder::fixed([1, 4, 1, 1]), DType::F32)
             .with_bounded_axis(1, Symbol::new(3), 4)
             .unwrap();
         let (program, _) = jit(|k: Array, v: Array| {
@@ -156,17 +156,17 @@ macro_rules! prefix_attention {
                         }
                     })
                     .collect::<Vec<_>>();
-                let storage = DataHandle::new(
-                    HostBuffer::copy_from_slice(
-                        ArrayInfo::new(Shape::fixed([1, 4, 1, 1]), DType::F32),
+                let storage = ArrayHandle::new(
+                    LocalArray::copy_from_slice(
+                        ArrayInfoBuilder::new(ShapeBuilder::fixed([1, 4, 1, 1]), DType::F32),
                         &bytes,
                     )
                     .unwrap(),
                 );
                 Value::new(
                     BoundedBuffer::new(
-                        block_on(d.upload(&storage, COPY.transfers)).unwrap(),
-                        Shape::fixed([1, n, 1, 1]),
+                        block_on(d.put_with(&storage.to_host().unwrap(), COPY.transfers)).unwrap(),
+                        ShapeBuilder::fixed([1, n, 1, 1]),
                     )
                     .unwrap(),
                 )
@@ -174,7 +174,7 @@ macro_rules! prefix_attention {
             let outputs = exec.run(&[input(true), input(false)], COPY).unwrap();
             let mean = |n| if n == 0 { 0. } else { (n as f32 + 1.) / 2. };
             for (out, visible) in outputs.iter().zip([[n, n], [n.saturating_sub(1), n]]) {
-                let data = block_on(d.download(out.downcast::<DataHandle>().unwrap())).unwrap();
+                let data = block_on(out.downcast::<ArrayHandle>().unwrap().fetch()).unwrap();
                 for (bytes, len) in data
                     .bytes()
                     .chunks_exact(4)

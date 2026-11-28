@@ -1,7 +1,7 @@
 //! Device selection and execution.
 pub use gnx_math::device::*;
 
-use gnx_base::{DataHandle, HostBuffer, TransferPolicy, cache::Cache};
+use gnx_base::{ArrayHandle, LocalArray, TransferPolicy, cache::Cache};
 use gnx_expr::{RootExpr, Value};
 use std::{future::Future, io, str::FromStr, sync::Arc};
 
@@ -95,12 +95,12 @@ macro_rules! dispatch {
 impl Device for DeviceHandle {
     type Outputs = Vec<Value>;
 
-    async fn upload(&self, data: &DataHandle, policy: TransferPolicy) -> io::Result<DataHandle> {
-        dispatch!(self, upload(data, policy))
-    }
-
-    async fn download(&self, data: &DataHandle) -> io::Result<HostBuffer> {
-        dispatch!(self, download(data))
+    async fn put_with(
+        &self,
+        local: &LocalArray,
+        policy: TransferPolicy,
+    ) -> io::Result<ArrayHandle> {
+        dispatch!(self, put_with(local, policy))
     }
 
     fn execute(

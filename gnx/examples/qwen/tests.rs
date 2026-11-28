@@ -5,14 +5,14 @@ fn fixture() -> (Config, Weights) {
     let cfg=serde_json::from_value(serde_json::json!({"model_type":"qwen3_5_text","hidden_size":2,"intermediate_size":2,"vocab_size":3,"num_hidden_layers":1,"layer_types":["full_attention"],"num_attention_heads":1,"num_key_value_heads":1,"head_dim":2,"linear_num_key_heads":1,"linear_num_value_heads":1,"linear_key_head_dim":2,"linear_value_head_dim":2,"linear_conv_kernel_dim":2,"rope_parameters":{"rope_theta":10000.,"partial_rotary_factor":1.},"rms_norm_eps":0.00001,"tie_word_embeddings":true,"eos_token_id":3,"max_position_embeddings":4})).unwrap();
     let mut w = Weights::new();
     let mut add = |key: &str, shape: &[usize], v: &[f32]| {
-        let host = HostBuffer::copy_from_slice(
-            ArrayInfo::new(Shape::fixed(shape.iter().copied()), DType::F32),
+        let host = LocalArray::copy_from_slice(
+            ArrayInfoBuilder::new(ShapeBuilder::fixed(shape.iter().copied()), DType::F32),
             &v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>(),
         )
         .unwrap();
         w.insert(
             format!("model.language_model.{key}"),
-            Array::from_data(DataHandle::new(host)),
+            Array::from_data(ArrayHandle::new(host)),
         );
     };
     add("embed_tokens.weight", &[3, 2], &EMBEDDING.concat());
@@ -81,11 +81,11 @@ fn check_logits<D: Device>(device: D) -> Result<()> {
     let model = load_model(model, w, &device)?;
     let mut first_program = None;
     for ids in [[0, 2, 1, 0], [1, 0, 2, 1]] {
-        let init = HostBuffer::new(
-            ArrayInfo::new(Shape::fixed([capacity, 1, 2]), DType::F32),
+        let init = LocalArray::new(
+            ArrayInfoBuilder::new(ShapeBuilder::fixed([capacity, 1, 2]), DType::F32),
             f32::NAN.to_le_bytes().repeat(capacity * 2),
         )?;
-        let backing = block_on(device.upload(&DataHandle::new(init), TransferPolicy::AllowCopy))?;
+        let backing = block_on(device.put(&init))?;
         let cache = start_session(&model, capacity, &device)?;
         let (k, v) = CacheKey::root().split().0.split();
         for key in [k, v] {
@@ -110,7 +110,7 @@ fn check_logits<D: Device>(device: D) -> Result<()> {
                     transfers: TransferPolicy::AllowCopy,
                 },
             ))?;
-            let logits = block_on(device.download(logits.data().unwrap()))?;
+            let logits = block_on(logits.fetch())?;
             for (actual, expected) in logits.bytes().chunks_exact(4).zip(reference(&ids[..=pos])) {
                 let actual = f32::from_le_bytes(actual.try_into()?);
                 assert!(
@@ -172,9 +172,7 @@ fn mapped_cache_forward_matches_independent_sessions() -> Result<()> {
     let (k, v) = CacheKey::root().split().0.split();
     let bytes = |x: &Array| -> Result<Vec<u8>> {
         block_on(device.eval(x, opts))?;
-        Ok(block_on(device.download(x.data().unwrap()))?
-            .bytes()
-            .to_vec())
+        Ok(block_on(x.fetch())?.bytes().to_vec())
     };
     let mut first_program = None;
     for tokens in [[0, 1], [1, 2], [2, 0]] {
@@ -221,8 +219,8 @@ fn check_reply<D: Device>(device: D) -> Result<()> {
     let head = [EMBEDDING[2], EMBEDDING[0], EMBEDDING[1]].concat();
     weights.insert(
         "lm_head.weight".into(),
-        Array::from_data(DataHandle::new(HostBuffer::copy_from_slice(
-            ArrayInfo::new(Shape::fixed([3, 2]), DType::F32),
+        Array::from_data(ArrayHandle::new(LocalArray::copy_from_slice(
+            ArrayInfoBuilder::new(ShapeBuilder::fixed([3, 2]), DType::F32),
             &head
                 .iter()
                 .flat_map(|x| x.to_le_bytes())
@@ -253,8 +251,8 @@ fn torch_delta_logits() -> Result<()> {
     let (mut config, mut w) = fixture();
     config.layer_types[0] = "linear_attention".into();
     let mut add = |key: &str, shape: &[usize], values: &[f32]| -> Result<()> {
-        let host = HostBuffer::copy_from_slice(
-            ArrayInfo::new(Shape::fixed(shape.iter().copied()), DType::F32),
+        let host = LocalArray::copy_from_slice(
+            ArrayInfoBuilder::new(ShapeBuilder::fixed(shape.iter().copied()), DType::F32),
             &values
                 .iter()
                 .flat_map(|x| x.to_le_bytes())
@@ -262,7 +260,7 @@ fn torch_delta_logits() -> Result<()> {
         )?;
         w.insert(
             format!("model.language_model.layers.0.linear_attn.{key}"),
-            Array::from_data(DataHandle::new(host)),
+            Array::from_data(ArrayHandle::new(host)),
         );
         Ok(())
     };
@@ -310,7 +308,7 @@ fn torch_delta_logits() -> Result<()> {
                 transfers: TransferPolicy::AllowCopy,
             },
         ))?;
-        let actual = block_on(device.download(logits.data().unwrap()))?;
+        let actual = block_on(logits.fetch())?;
         for (bytes, e) in actual.bytes().chunks_exact(4).zip(EMBEDDING) {
             let expected = e[0] * hidden[0] + e[1] * hidden[1];
             assert!((f32::from_le_bytes(bytes.try_into()?) - expected).abs() < 2e-5);

@@ -1,11 +1,10 @@
 //! Exercise each load order in a fresh process; both devices stay live in each child.
 #![cfg(all(target_os = "linux", target_arch = "x86_64", feature = "examples"))]
 
-use gnx_base::Device as _;
 use gnx_base::pass::Builder;
 use gnx_expr::{Value, VarInfo};
 use gnx_math::{
-    ArrayInfo, DType, DataHandle, ExecOpts, HostBuffer, Shape, TransferPolicy,
+    ArrayHandle, ArrayInfoBuilder, DType, ExecOpts, LocalArray, ShapeBuilder, TransferPolicy,
     ops::{
         contraction::{ConvAxes, ConvKernelAxes, ConvParameters, conv_general_dilated},
         ones_op,
@@ -18,8 +17,8 @@ use std::{collections::BTreeSet, path::PathBuf, process::Command};
 const X: [usize; 4] = [1, 8, 16, 16];
 const W: [usize; 4] = [8, 8, 3, 3];
 const Y: [usize; 4] = [1, 8, 14, 14];
-fn info(shape: [usize; 4]) -> ArrayInfo {
-    ArrayInfo::new(Shape::fixed(shape), DType::F32)
+fn info(shape: [usize; 4]) -> ArrayInfoBuilder {
+    ArrayInfoBuilder::new(ShapeBuilder::fixed(shape), DType::F32)
 }
 fn torch_conv(d: &TorchDevice, scale: f32) {
     let ones = |shape| {
@@ -70,8 +69,8 @@ fn xla_conv(d: &XlaDevice, scale: f32) {
         VarInfo::new(info(Y)),
     );
     let arg = |shape: [usize; 4], v: f32| {
-        Value::new(DataHandle::new(
-            HostBuffer::copy_from_slice(
+        Value::new(ArrayHandle::new(
+            LocalArray::copy_from_slice(
                 info(shape),
                 &v.to_le_bytes().repeat(shape.iter().product()),
             )
@@ -88,7 +87,7 @@ fn xla_conv(d: &XlaDevice, scale: f32) {
         )
         .unwrap();
     let host =
-        futures_executor::block_on(d.download(out[0].downcast::<DataHandle>().unwrap())).unwrap();
+        futures_executor::block_on(out[0].downcast::<ArrayHandle>().unwrap().fetch()).unwrap();
     assert_eq!(
         host.bytes(),
         (72. * scale).to_le_bytes().repeat(Y.iter().product())

@@ -2,7 +2,7 @@ use crate::{
     Rngs, RngsExt,
     tensor::{constant, work},
 };
-use gnx_math::{Array, ArrayInfo, DType, IntoShape, Shape, random};
+use gnx_math::{Array, ArrayInfoBuilder, DType, IntoShape, ShapeBuilder, random};
 
 /// An NNX-style initializer for one array. `key` is a scalar random key.
 pub trait Initializer {
@@ -14,7 +14,7 @@ pub trait Initializer {
     }
 }
 
-impl<F: Fn(&Array, Shape, DType) -> Array> Initializer for F {
+impl<F: Fn(&Array, ShapeBuilder, DType) -> Array> Initializer for F {
     fn initialize(&self, key: &Array, shape: impl IntoShape, dtype: DType) -> Array {
         self(key, shape.into_shape(), dtype)
     }
@@ -24,10 +24,10 @@ impl<F: Fn(&Array, Shape, DType) -> Array> Initializer for F {
 pub struct Empty;
 impl Initializer for Empty {
     fn initialize(&self, _: &Array, shape: impl IntoShape, dtype: DType) -> Array {
-        Array::placeholder(ArrayInfo::new(shape, dtype))
+        Array::placeholder(ArrayInfoBuilder::new(shape, dtype))
     }
     fn initialize_from(&self, _: &Rngs, shape: impl IntoShape, dtype: DType) -> Array {
-        Array::placeholder(ArrayInfo::new(shape, dtype))
+        Array::placeholder(ArrayInfoBuilder::new(shape, dtype))
     }
 }
 

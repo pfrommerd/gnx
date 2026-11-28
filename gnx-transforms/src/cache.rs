@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 
 use dashmap::DashMap;
 use gnx_expr::{
-    Capture, CellTrace, ContextID, HRootExpr, Kind, ObjectTracer, Trace, TraceContext, VarInfo,
+    Capture, CellTrace, ContextID, HRootExpr, Kind, ObjectTracer, Trace, TraceContext,
+    VarInfo,
 };
 use gnx_graph::anyhash::HasherWrite;
 use gnx_graph::util::{GraphExt, IterSource};

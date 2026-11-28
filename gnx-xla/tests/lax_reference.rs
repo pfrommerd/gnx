@@ -1,21 +1,22 @@
 // Reference values generated with jax.lax and jax.jvp on CPU (JAX 0.12.0.1).
 
-use gnx_base::Device as _;
 use gnx_base::pass::Builder;
 use gnx_expr::{Op, Value, VarInfo};
 use gnx_math::ops::{dtype, elementwise, special};
-use gnx_math::{ArrayInfo, DType, DataHandle, ExecOpts, HostBuffer, Shape, TransferPolicy};
+use gnx_math::{
+    ArrayHandle, ArrayInfoBuilder, DType, ExecOpts, LocalArray, ShapeBuilder, TransferPolicy,
+};
 use gnx_xla::XlaDevice;
 
 fn info(dtype: DType) -> VarInfo {
-    VarInfo::new(ArrayInfo::new(Shape::fixed([3]), dtype))
+    VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([3]), dtype))
 }
 
 fn input(values: &[f32; 3]) -> Value {
-    let metadata = ArrayInfo::new(Shape::fixed([3]), DType::F32);
+    let metadata = ArrayInfoBuilder::new(ShapeBuilder::fixed([3]), DType::F32);
     let bytes: Vec<_> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-    Value::new(DataHandle::new(
-        HostBuffer::copy_from_slice(metadata, &bytes).unwrap(),
+    Value::new(ArrayHandle::new(
+        LocalArray::copy_from_slice(metadata, &bytes).unwrap(),
     ))
 }
 
@@ -74,18 +75,16 @@ fn check(
         )
         .unwrap();
     let actual =
-        futures_executor::block_on(device.download(result[0].downcast::<DataHandle>().unwrap()))
-            .unwrap();
+        futures_executor::block_on(result[0].downcast::<ArrayHandle>().unwrap().fetch()).unwrap();
     if ty == DType::Bool {
         assert_eq!(actual.bytes(), expected.map(|v| v as u8), "{name}");
     } else {
         close(actual.bytes(), &expected, &name);
     }
     if let Some(tangent) = derivative {
-        let actual = futures_executor::block_on(
-            device.download(result[1].downcast::<DataHandle>().unwrap()),
-        )
-        .unwrap();
+        let actual =
+            futures_executor::block_on(result[1].downcast::<ArrayHandle>().unwrap().fetch())
+                .unwrap();
         close(actual.bytes(), &tangent, &format!("{name} JVP"));
     }
 }

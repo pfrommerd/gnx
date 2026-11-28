@@ -38,12 +38,12 @@ pub use gnx_math::{array, buffer, lax, np, random, shard};
 /// Constructors for operations in expression macros.
 ///
 /// ```
-/// use gnx::array::{ArrayInfo, DType, Shape};
+/// use gnx::array::{ArrayInfoBuilder, DType, ShapeBuilder};
 /// use gnx::expr::{VarInfo, expr};
 /// use gnx::ops;
 ///
-/// let input = VarInfo::new(ArrayInfo::new(Shape::fixed([2, 3]), DType::F32));
-/// let output = VarInfo::new(ArrayInfo::new(Shape::fixed([3, 2]), DType::F32));
+/// let input = VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([2, 3]), DType::F32));
+/// let output = VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([3, 2]), DType::F32));
 /// let body = expr!(|x: input| => {
 ///     y: output = array::transpose<&[1, 0]> x;
 ///     in (y)
@@ -66,10 +66,13 @@ pub mod util {
 }
 
 // for convenience, re-export a handful of top-level namespace items
-// - Array and Shape from gnx-math
+// - Array and ShapeBuilder from gnx-math
 // - Graph and GraphId from gnx-graph
 pub use gnx_graph::{Graph, GraphId};
-pub use gnx_math::array::{Array, IntoShape, Shape};
+pub use gnx_math::array::{
+    Array, ArrayHandle, ArrayInfo, ArrayInfoBuilder, AsShape, IntoShape, LocalArray, Shape,
+    ShapeBuilder,
+};
 pub use gnx_math::device::{Device, ExecOpts};
 
 pub use gnx_transforms::{

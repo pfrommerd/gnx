@@ -1,6 +1,5 @@
 use futures_executor::block_on;
 use gnx::{Array, Callable, Eval, jit, lax, nn::*, random::Algorithm};
-use gnx_base::Device as _;
 use gnx_math::{DType::F32, ExecOpts, TransferPolicy};
 use gnx_xla::XlaDevice;
 fn device() -> XlaDevice {
@@ -18,7 +17,7 @@ fn read(d: &XlaDevice, x: Array) -> Vec<f32> {
         },
     ))
     .unwrap();
-    block_on(d.download(x.data().unwrap()))
+    block_on(x.fetch())
         .unwrap()
         .bytes()
         .chunks_exact(4)
@@ -163,7 +162,7 @@ fn check_cache(
     .axis_size(2)
     .invoke(());
     let run = gnx_transforms::map(|chunk: Array, cache: KVCache| {
-        let t = chunk.fixed_dims().unwrap()[0];
+        let t = chunk.dims()[0];
         let result = forward(
             &chunk.reshape([1, t, 4]),
             &(cache.position() + 7),

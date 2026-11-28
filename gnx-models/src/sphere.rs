@@ -216,7 +216,7 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn array(&self, shape: impl gnx_math::IntoShape, init: Init) -> Array {
         let Some(r) = self.rngs else {
-            return Array::placeholder(gnx_math::ArrayInfo::new(shape, self.dtype));
+            return Array::placeholder(gnx_math::ArrayInfoBuilder::new(shape, self.dtype));
         };
         match init {
             Init::Uniform(bound) => {
@@ -368,10 +368,7 @@ impl Mixer {
 }
 
 fn dims<const N: usize>(x: &Array) -> [usize; N] {
-    x.fixed_dims()
-        .unwrap()
-        .try_into()
-        .expect("unexpected tensor rank")
+    x.dims().try_into().expect("unexpected tensor rank")
 }
 fn cat(a: &Array, b: &Array, axis: usize) -> Array {
     lax::concatenate(&[a, b], axis)
@@ -381,7 +378,7 @@ fn swap(x: &Array) -> Array {
 }
 /// Normalize only the coordinate axis, retaining the token (and torus channel) axes.
 fn unit_vector(x: Array) -> Array {
-    let mut shape = x.fixed_dims().unwrap();
+    let mut shape = x.dims().to_vec();
     let axis = shape.len() - 1;
     shape[axis] = 1;
     let dtype = x.dtype();
@@ -394,7 +391,7 @@ fn unit_vector(x: Array) -> Array {
     (f * lax::rsqrt(&(norm_sq + 1e-6))).astype(dtype)
 }
 fn normalized(x: &Array, axes: &[usize]) -> Array {
-    let mut shape = x.fixed_dims().unwrap();
+    let mut shape = x.dims().to_vec();
     let mut count = 1;
     for &i in axes {
         count *= shape[i];
@@ -560,7 +557,7 @@ impl Backbone {
         rngs: Option<&Rngs>,
     ) -> Option<Array> {
         let c = &self.config;
-        let b = input.fixed_dims().unwrap()[0];
+        let b = input.dims()[0];
         self.labels.as_ref().map(|embed| {
             let null;
             let ids = match labels {
@@ -593,7 +590,7 @@ impl Backbone {
 
     fn forward(&self, mut x: Array, cond: Option<&Array>) -> Array {
         let c = &self.config;
-        let b = x.fixed_dims().unwrap()[0];
+        let b = x.dims()[0];
         let d = c.width;
         let p = c.patch_size;
         let g = c.image_size / p;

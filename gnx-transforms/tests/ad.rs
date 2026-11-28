@@ -1,5 +1,5 @@
 use gnx_base::pass::{Builder, Dce, Pipeline};
-use gnx_base::{ArrayInfo, DType, Shape};
+use gnx_base::{ArrayInfoBuilder, DType, ShapeBuilder};
 use std::sync::Arc;
 
 use gnx_base::ops::reduction::{ReduceAddOperation, reduce_add};
@@ -25,8 +25,8 @@ fn map(
 }
 
 fn info(dims: &[usize]) -> VarInfo {
-    VarInfo::new(ArrayInfo::new(
-        Shape::fixed(dims.iter().copied()),
+    VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed(dims.iter().copied()),
         DType::F32,
     ))
 }
@@ -229,7 +229,7 @@ fn transformations_reject_invalid_signatures() {
     // Indices must be in range.
     assert!(vjp(&body, &[x.clone()], &[x.clone()], &[1], &[0]).is_err());
     // Integer inputs are not differentiable.
-    let int = VarInfo::new(ArrayInfo::new(Shape::fixed([3]), DType::I32));
+    let int = VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([3]), DType::I32));
     let int_body = region(std::slice::from_ref(&int), |a| a.to_vec());
     let n = Trace::placeholder(int);
     assert!(jvp(&int_body, &[n.clone()], &[n], &[0], &[0]).is_err());

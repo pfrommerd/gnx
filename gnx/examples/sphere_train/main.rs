@@ -6,9 +6,9 @@ use std::{error::Error, num::NonZeroU64};
 use clap::Parser;
 use futures_executor::block_on;
 use gnx::{
-    Array, Device, DeviceHandle, Eval, ExecOpts,
-    array::{ArrayInfo, DType},
-    buffer::{DataHandle, HostBuffer, TransferPolicy},
+    Array, DeviceHandle, Eval, ExecOpts,
+    array::{ArrayInfoBuilder, DType},
+    buffer::{ArrayHandle, LocalArray, TransferPolicy},
     graph::{Of, View},
     nn::{InitializeWith, Param, Rngs, optim},
     np, value_and_grad,
@@ -63,25 +63,16 @@ fn images(size: usize) -> Result<Array> {
             }
         }
     }
-    let info = ArrayInfo::new([3, 3, size, size], DType::F32);
-    Ok(Array::from_data(DataHandle::new(
-        HostBuffer::copy_from_slice(info, &bytes)?,
+    let info = ArrayInfoBuilder::new([3, 3, size, size], DType::F32);
+    Ok(Array::from_data(ArrayHandle::new(
+        LocalArray::copy_from_slice(info, &bytes)?,
     )))
 }
 
 fn mse(model: &Model, images: Array) -> Array {
     let latent = model.0.forward(images.clone(), None);
     let error = model.1.forward(latent, None) - &images;
-    np::sum(&(&error * &error), np::ALL)
-        / (images.fixed_dims().unwrap().iter().product::<usize>() as f64)
-}
-
-fn scalar<D: Device>(device: &D, value: &Array) -> Result<f32> {
-    Ok(f32::from_ne_bytes(
-        block_on(device.download(value.data().unwrap()))?
-            .bytes()
-            .try_into()?,
-    ))
+    np::sum(&(&error * &error), np::ALL) / (images.dims().iter().product::<usize>() as f64)
 }
 
 fn format_mse(mse: f32) -> String {
@@ -186,7 +177,7 @@ fn main() -> Result<()> {
         let (loss, grads) = loss_and_grad(&model, images.clone());
         optimizer.update(&params, grads)?;
         block_on(device.eval(&(&loss, &model, optimizer.state()), opts))?;
-        let loss = scalar(&device, &loss)?;
+        let loss = block_on(loss.item::<f32>())?;
         sample(step, loss);
         // The forward pass used the weights after `step` completed updates.
         log_mse(step, loss);
@@ -195,7 +186,7 @@ fn main() -> Result<()> {
     }
     let loss = mse(&model, images);
     block_on(device.eval(&loss, opts))?;
-    let final_mse = scalar(&device, &loss)?;
+    let final_mse = block_on(loss.item::<f32>())?;
     sample(args.steps.get(), final_mse);
     log_mse(args.steps.get(), final_mse);
     let summary = format!("MSE: {}", format_mse(final_mse));

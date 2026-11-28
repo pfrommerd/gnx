@@ -13,7 +13,7 @@ dyn_archive! {
     ///
     /// Implemented by archived types. A concrete operation is named in a
     /// dialect, and is made from a builder: a type that archives as it.
-    pub trait Operation {
+    pub trait Operation [OperationRegistry] {
         /// Writes the qualified operation name and any parameters, such
         /// as `cf::call`.
         fn display(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -81,7 +81,7 @@ pub type OpData = ArchivedDyn<dyn Operation>;
 
 impl fmt::Display for Op {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.get().display(f)
+        self.as_ref().display(f)
     }
 }
 

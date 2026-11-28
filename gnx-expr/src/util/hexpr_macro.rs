@@ -132,10 +132,19 @@ impl HExprBuilder<'_> {
     }
 
     pub fn output(&mut self, name: &'static str) -> (Var, Kind, VarInfo) {
-        self.typed_output(name, self.info.clone().expect("missing VarInfo annotation"))
+        self.typed_output(
+            name,
+            self.info
+                .clone()
+                .expect("missing VarInfo annotation"),
+        )
     }
 
-    pub fn typed_output(&mut self, name: &'static str, info: VarInfo) -> (Var, Kind, VarInfo) {
+    pub fn typed_output(
+        &mut self,
+        name: &'static str,
+        info: VarInfo,
+    ) -> (Var, Kind, VarInfo) {
         // A hole discards the result.
         let var = if name == "_" {
             Var::hole()

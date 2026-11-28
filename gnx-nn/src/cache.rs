@@ -101,8 +101,8 @@ impl KVCache {
     /// Write two `[time, ...]` chunks and return their shared logical prefix,
     /// without advancing the cursor. Both chunks must fit at the current position.
     pub fn write_kv(&self, keys: &(CacheKey, CacheKey), key: &Array, value: &Array) -> KvPrefix {
-        let t = key.fixed_dims().expect("fixed chunk dimensions")[0];
-        assert_eq!(value.fixed_dims().expect("fixed chunk dimensions")[0], t);
+        let t = key.dims()[0];
+        assert_eq!(value.dims()[0], t);
         assert_ne!(keys.0, keys.1, "K and V need distinct slots");
         KvPrefix {
             key: self.write_chunk(&keys.0, key),
@@ -115,9 +115,9 @@ impl KVCache {
     fn write_chunk(&self, key: &CacheKey, chunk: &Array) -> Array {
         let slot = self.slot(key);
         let storage = slot.get();
-        let shape = storage.fixed_dims().expect("fixed cache storage");
+        let shape = storage.dims();
         assert_eq!(shape.first(), Some(&self.capacity), "expected a time slot");
-        let dims = chunk.fixed_dims().expect("fixed chunk dimensions");
+        let dims = chunk.dims();
         assert!(dims.first().is_some_and(|&t| t > 0 && t <= self.capacity));
         assert_eq!(shape[1..], dims[1..]);
         let zero = Array::scalar(0_i32);

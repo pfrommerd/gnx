@@ -1,8 +1,9 @@
 //! `cf.scan`: fold a captured body over axis zero of its inputs.
 
+use gnx_base::AsShape;
 use std::fmt;
 
-use gnx_base::{ArrayInfo, Dim};
+use gnx_base::{ArrayInfoBuilder, Dim};
 use gnx_expr::lower::{LoweringContext, RegionArgument};
 use gnx_expr::{
     Capture, Eqn, HEqn, Invocation, Kind, ObjectTracer, Op, OpRef, Operation, Trace, VarInfo,
@@ -61,7 +62,7 @@ impl ScanParameters {
     }
 
     pub fn from_op(op: &Op) -> RegionResult<Self> {
-        Self::from_operation(op.get())
+        Self::from_operation(op.as_ref())
     }
 
     /// Like [`ScanParameters::from_op`], for an operation read from an expression.
@@ -92,27 +93,31 @@ impl ScanParameters {
 }
 
 pub(super) fn slice(info: &VarInfo) -> RegionResult<(usize, VarInfo)> {
-    let array = ArrayInfo::from_info(info)
+    let array = ArrayInfoBuilder::from_info(info)
         .ok_or_else(|| signature("scan inputs and stacked outputs must be arrays"))?;
-    let [Dim::Fixed(length), tail @ ..] = array.shape().dims() else {
+    let mut tail = array.shape().iter();
+    let Some(Dim::Fixed(length)) = tail.next() else {
         return Err(signature("scan needs a fixed leading axis"));
     };
     Ok((
-        *length,
-        VarInfo::new(ArrayInfo::new(
-            tail.iter().copied().collect::<gnx_base::Shape>(),
+        length,
+        VarInfo::new(ArrayInfoBuilder::new(
+            tail.collect::<gnx_base::ShapeBuilder>(),
             array.dtype(),
         )),
     ))
 }
 
 fn stack(info: &VarInfo, length: usize) -> RegionResult<VarInfo> {
-    let array =
-        ArrayInfo::from_info(info).ok_or_else(|| signature("scan step outputs must be arrays"))?;
-    let shape: gnx_base::Shape = std::iter::once(Dim::Fixed(length))
-        .chain(array.shape().dims().iter().copied())
+    let array = ArrayInfoBuilder::from_info(info)
+        .ok_or_else(|| signature("scan step outputs must be arrays"))?;
+    let shape: gnx_base::ShapeBuilder = std::iter::once(Dim::Fixed(length))
+        .chain(array.shape().iter())
         .collect();
-    Ok(VarInfo::new(ArrayInfo::new(shape, array.dtype())))
+    Ok(VarInfo::new(ArrayInfoBuilder::new(
+        shape,
+        array.dtype(),
+    )))
 }
 
 /// Scan over axis zero of each input array. The body receives `carry` followed

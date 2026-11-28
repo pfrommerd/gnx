@@ -6,10 +6,11 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use gnx_base::{ArrayInfo, DType, Shape};
+use gnx_base::{ArrayInfoBuilder, DType, ShapeBuilder};
 use gnx_expr::lower::{FixedRegion, LoweringContext, RegionCell, StructuredRegion};
 use gnx_expr::{
-    Eqn, Expr, HEqn, HExpr, HParam, Kind, LoweringError, ObjectTracer, Op, Operation, Var, VarInfo,
+    Eqn, Expr, HEqn, HExpr, HParam, Kind, LoweringError, ObjectTracer, Op, Operation, Var,
+    VarInfo,
 };
 
 mod branch;
@@ -80,7 +81,7 @@ fn fmt_control_flow(f: &mut fmt::Formatter<'_>, name: &str, state_len: usize) ->
 // ---------------------------------------------------------------------------
 
 fn scalar(dtype: DType) -> VarInfo {
-    VarInfo::new(ArrayInfo::new(Shape::fixed([]), dtype))
+    VarInfo::new(ArrayInfoBuilder::new(ShapeBuilder::fixed([]), dtype))
 }
 
 pub(crate) fn value_results(body: HExpr<'_>) -> RegionResult<Vec<VarInfo>> {

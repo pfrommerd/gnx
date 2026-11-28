@@ -1,13 +1,12 @@
 use futures_executor::block_on;
 use gnx::Eval;
-use gnx_base::Device as _;
 use gnx_expr::{
     Capture, Eqn, EqnSource, ExprBuilder, Invocation, ObjectTracer, Op, Operation, SubExprBuilder,
     Trace, TraceContext, Value, VarInfo, VarScope,
 };
 use gnx_math::{
-    ArrayInfo, DType, DataHandle, ExecOpts, HostBuffer, HostId, LocalAllocations, MemoryLocation,
-    Shape, ShardStorage, TransferPolicy, ops::add_op,
+    ArrayHandle, ArrayInfoBuilder, DType, ExecOpts, HostId, LocalAllocations, LocalArray,
+    MemoryLocation, ShapeBuilder, ShardStorage, TransferPolicy, ops::add_op,
 };
 use gnx_transforms::{cf::call_op, cond, scan, switch, while_loop_captured};
 use gnx_xla::{LoweringContext, XlaDevice, XlaLowering, XlaOp, register_xla_lowering};
@@ -16,21 +15,21 @@ const COPY: ExecOpts = ExecOpts {
     transfers: TransferPolicy::AllowCopy,
 };
 
-fn array_info(dims: &[usize], dtype: DType) -> ArrayInfo {
-    ArrayInfo::new(Shape::fixed(dims.iter().copied()), dtype)
+fn array_info(dims: &[usize], dtype: DType) -> ArrayInfoBuilder {
+    ArrayInfoBuilder::new(ShapeBuilder::fixed(dims.iter().copied()), dtype)
 }
-fn host(dims: &[usize], dtype: DType, bytes: Vec<u8>) -> DataHandle {
-    DataHandle::new(HostBuffer::copy_from_slice(array_info(dims, dtype), &bytes).unwrap())
+fn host(dims: &[usize], dtype: DType, bytes: Vec<u8>) -> ArrayHandle {
+    ArrayHandle::new(LocalArray::copy_from_slice(array_info(dims, dtype), &bytes).unwrap())
 }
-fn floats(dims: &[usize], data: &[f32]) -> DataHandle {
+fn floats(dims: &[usize], data: &[f32]) -> ArrayHandle {
     host(
         dims,
         DType::F32,
         data.iter().flat_map(|x| x.to_le_bytes()).collect(),
     )
 }
-fn unpack(device: &XlaDevice, value: &Value) -> Vec<f32> {
-    block_on(device.download(value.downcast::<DataHandle>().unwrap()))
+fn unpack(value: &Value) -> Vec<f32> {
+    block_on(value.downcast::<ArrayHandle>().unwrap().fetch())
         .unwrap()
         .bytes()
         .chunks_exact(4)
@@ -54,7 +53,7 @@ fn array_arithmetic_broadcasts_and_evaluates_lazily() {
     assert!(
         results
             .iter()
-            .all(|v| v.data().is_none() && v.shape() == Shape::fixed([2, 2]))
+            .all(|v| v.data().is_none() && v.shape() == &ShapeBuilder::fixed([2, 2]))
     );
     block_on(device.eval(&results, COPY)).unwrap();
     for (result, expected) in results.iter().zip([
@@ -65,7 +64,7 @@ fn array_arithmetic_broadcasts_and_evaluates_lazily() {
         [-1., -1., 0., 0.],
     ]) {
         assert_eq!(
-            unpack(&device, &Value::new(result.data().unwrap().clone())),
+            unpack(&Value::new(result.data().unwrap().clone())),
             expected
         );
     }
@@ -113,7 +112,7 @@ fn compile_nested_call_reuse_outputs_and_forward_remote_refs() {
     let reference = foreign.insert(());
     let remote_id = reference.id();
     let remote = Value::new(
-        DataHandle::single(
+        ArrayHandle::single(
             array,
             MemoryLocation::host(HostId::fresh()),
             ShardStorage::Reference(reference),
@@ -125,11 +124,11 @@ fn compile_nested_call_reuse_outputs_and_forward_remote_refs() {
     let outputs = compiled
         .run(&[left, right, remote.clone()], ExecOpts::default())
         .unwrap();
-    assert_eq!(unpack(&device, &outputs[0]), [4., 6.]);
-    assert_eq!(unpack(&device, &outputs[2]), [4., 6.]);
+    assert_eq!(unpack(&outputs[0]), [4., 6.]);
+    assert_eq!(unpack(&outputs[2]), [4., 6.]);
     let allocation = |value: &Value| {
         value
-            .downcast::<DataHandle>()
+            .downcast::<ArrayHandle>()
             .unwrap()
             .single_allocation()
             .unwrap()
@@ -143,12 +142,12 @@ fn compile_nested_call_reuse_outputs_and_forward_remote_refs() {
             ExecOpts::default(),
         )
         .unwrap();
-    assert_eq!(unpack(&device, &outputs[0]), [8., 12.]);
+    assert_eq!(unpack(&outputs[0]), [8., 12.]);
     assert_eq!(allocation(&outputs[1]), remote_id);
-    assert!(block_on(device.download(outputs[1].downcast::<DataHandle>().unwrap())).is_err());
+    assert!(block_on(outputs[1].downcast::<ArrayHandle>().unwrap().fetch()).is_err());
 }
 
-fn trace(data: DataHandle) -> Trace {
+fn trace(data: ArrayHandle) -> Trace {
     let info = VarInfo::new(data.info());
     Trace::concrete(Value::new(data), info)
 }
@@ -207,7 +206,7 @@ fn runs_structured_regions() {
     let device = XlaDevice::cpu(gnx_base::cache::Cache::in_memory()).unwrap();
     let f32_scalar = VarInfo::new(array_info(&[], DType::F32));
     let bool_scalar = VarInfo::new(array_info(&[], DType::Bool));
-    let values = |t: &Trace| unpack(&device, t.try_concrete().unwrap());
+    let values = |t: &Trace| unpack(t.try_concrete().unwrap());
     let double = region(std::slice::from_ref(&f32_scalar), |a| {
         vec![add(&a[0], &a[0])]
     });
@@ -311,10 +310,10 @@ fn generic_reducers_execute_with_mixed_results_and_windows() {
         .unwrap()
         .run(&[Value::new(floats(&[5], &[5., 3., 7., 9., 6.]))], COPY)
         .unwrap();
-    assert_eq!(unpack(&device, &result[0]), [3.]);
-    assert_eq!(unpack(&device, &result[1]), [9.]);
-    assert_eq!(unpack(&device, &result[2]), [5., 3., 6.]);
-    assert_eq!(unpack(&device, &result[3]), [7., 9., 7.]);
+    assert_eq!(unpack(&result[0]), [3.]);
+    assert_eq!(unpack(&result[1]), [9.]);
+    assert_eq!(unpack(&result[2]), [5., 3., 6.]);
+    assert_eq!(unpack(&result[3]), [7., 9., 7.]);
 }
 
 #[test]
@@ -407,7 +406,7 @@ fn differentiates_and_batches_axis_and_window_reductions() {
             COPY,
         )
         .unwrap();
-    let output: Vec<_> = output.iter().map(|value| unpack(&device, value)).collect();
+    let output: Vec<_> = output.iter().map(|value| unpack(value)).collect();
     assert_eq!(
         output,
         [
@@ -448,11 +447,8 @@ fn popcount_uses_the_operand_width() {
                 COPY,
             )
             .unwrap();
-    let data = result[0].downcast::<DataHandle>().unwrap();
-    assert_eq!(
-        block_on(device.download(data)).unwrap().bytes(),
-        &[8, 1, 3, 0]
-    );
+    let data = result[0].downcast::<ArrayHandle>().unwrap();
+    assert_eq!(block_on(data.fetch()).unwrap().bytes(), &[8, 1, 3, 0]);
 }
 
 #[test]
@@ -472,10 +468,10 @@ fn lapack_factorizations_execute_on_the_local_device() {
         .unwrap()
         .run(&[Value::new(floats(&[2, 2], &[0., 2., 3., 0.]))], COPY)
         .unwrap();
-    assert_eq!(unpack(&device, &result[0]), [3., 0., 0., 2.]);
+    assert_eq!(unpack(&result[0]), [3., 0., 0., 2.]);
     for (result, expected) in [(&result[1], [1_i32, 1]), (&result[2], [1_i32, 0])] {
         assert_eq!(
-            block_on(device.download(result.downcast::<DataHandle>().unwrap()))
+            block_on(result.downcast::<ArrayHandle>().unwrap().fetch())
                 .unwrap()
                 .bytes(),
             &expected
@@ -484,7 +480,7 @@ fn lapack_factorizations_execute_on_the_local_device() {
                 .collect::<Vec<_>>(),
         );
     }
-    assert_eq!(unpack(&device, &result[3]), [3., 2.]);
+    assert_eq!(unpack(&result[3]), [3., 2.]);
 }
 
 #[test]
@@ -541,7 +537,7 @@ fn window_vjp_accumulates_overlapping_winners_and_additive_windows() {
                     COPY,
                 )
                 .unwrap();
-        assert_eq!(unpack(&device, &outputs[1]), expected);
+        assert_eq!(unpack(&outputs[1]), expected);
     }
 }
 
@@ -603,9 +599,9 @@ fn convolution_vjp_uses_the_forward_window_geometry() {
             COPY,
         )
         .unwrap();
-    assert_eq!(unpack(&device, &result[0]), [8., 16.]);
-    assert_eq!(unpack(&device, &result[1]), [2., 5., 3.]);
-    assert_eq!(unpack(&device, &result[2]), [3., 6.]);
+    assert_eq!(unpack(&result[0]), [8., 16.]);
+    assert_eq!(unpack(&result[1]), [2., 5., 3.]);
+    assert_eq!(unpack(&result[2]), [3., 6.]);
 }
 
 #[test]
@@ -637,10 +633,10 @@ fn real_fft_and_top_k_return_the_expected_values_and_dtypes() {
         .unwrap()
         .run(&[Value::new(floats(&[4], &[1., 2., 3., 4.]))], COPY)
         .unwrap();
-    assert_eq!(unpack(&device, &outputs[0]), [4., 3.]);
-    let indices = block_on(device.download(outputs[1].downcast::<DataHandle>().unwrap())).unwrap();
+    assert_eq!(unpack(&outputs[0]), [4., 3.]);
+    let indices = block_on(outputs[1].downcast::<ArrayHandle>().unwrap().fetch()).unwrap();
     assert_eq!(indices.bytes(), &[3, 0, 0, 0, 2, 0, 0, 0]);
-    assert_eq!(unpack(&device, &outputs[2]), [10., 0., -2., 2., -2., 0.]);
+    assert_eq!(unpack(&outputs[2]), [10., 0., -2., 2., -2., 0.]);
 }
 
 #[test]
@@ -675,12 +671,12 @@ fn sort_treats_signed_zeros_as_ties_and_stably_orders_integer_keys() {
             COPY,
         )
         .unwrap();
-    let v = unpack(&device, &outputs[0]);
+    let v = unpack(&outputs[0]);
     assert!(!v[0].is_sign_negative());
     assert!(v[1].is_sign_negative());
     assert_eq!(v[2], 1.);
     assert!(v[3].is_nan());
-    let v = unpack(&device, &outputs[3]);
+    let v = unpack(&outputs[3]);
     assert!(v[0].is_nan());
     assert!(v[1].is_sign_negative());
     assert!(!v[2].is_sign_negative());
@@ -718,11 +714,11 @@ fn qr_and_cholesky_jvps_run_on_cpu() {
             COPY,
         )
         .unwrap();
-    assert_eq!(unpack(&device, &output[0]), [2., 0., 0., 3.]);
-    assert_eq!(unpack(&device, &output[3]), [0.5, 0., 0., 1.]);
-    assert_eq!(unpack(&device, &output[4]), [0., 0., 0., 0.]);
-    let r = unpack(&device, &output[2]);
-    let dr = unpack(&device, &output[5]);
+    assert_eq!(unpack(&output[0]), [2., 0., 0., 3.]);
+    assert_eq!(unpack(&output[3]), [0.5, 0., 0., 1.]);
+    assert_eq!(unpack(&output[4]), [0., 0., 0., 0.]);
+    let r = unpack(&output[2]);
+    let dr = unpack(&output[5]);
     assert_eq!(dr[0].abs(), 2.);
     assert_eq!(dr[3].abs(), 6.);
     assert_eq!(r[0].is_sign_negative(), dr[0].is_sign_negative());
@@ -753,7 +749,7 @@ fn compiling_again_reads_the_program_from_the_cache() {
     let run = |device: &XlaDevice| {
         let compiled = block_on(device.compile(&program)).unwrap();
         let args = [Value::new(floats(&[2], &[1., 2.]))];
-        unpack(device, &compiled.run(&args, COPY).unwrap()[0])
+        unpack(&compiled.run(&args, COPY).unwrap()[0])
     };
     assert_eq!(run(&device), [2., 4.]);
     // Every stage left its result and a binding to it.

@@ -1,4 +1,4 @@
-use gnx_base::{Array, ArrayInfo, DType, Shape};
+use gnx_base::{Array, ArrayInfoBuilder, DType, ShapeBuilder};
 use gnx_expr::{TraceContext, Tracer, VarInfo};
 use gnx_graph::{Filter, Graph, KeyRef, Leaf, Of, util::dag};
 use gnx_transforms::on_axis;
@@ -6,8 +6,8 @@ use gnx_transforms::{Callable, TryCallable, jvp, map, scan_graph, vjp};
 use std::cell::Cell;
 
 fn array(shape: &[usize]) -> Array {
-    Tracer::<Array>::placeholder(VarInfo::new(ArrayInfo::new(
-        Shape::fixed(shape.iter().copied()),
+    Tracer::<Array>::placeholder(VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed(shape.iter().copied()),
         DType::F32,
     )))
     .into()
@@ -169,9 +169,11 @@ fn macro_accepts_filters_and_ad_distinguishes_exact_from_prefix() {
         out_axes = 0
     );
     assert_eq!(shape(&rows(array(&[2, 3]))), [3, 2]);
-    let integer: Array =
-        Tracer::<Array>::placeholder(VarInfo::new(ArrayInfo::new(Shape::fixed([2]), DType::I32)))
-            .into();
+    let integer: Array = Tracer::<Array>::placeholder(VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed([2]),
+        DType::I32,
+    )))
+    .into();
     let args = (integer,);
     let f = jvp(|x: Array| x).wrt(Of::<Array>::filter());
     assert!(
@@ -194,7 +196,7 @@ fn grad_rejects_unresolved_cell_aliases_instead_of_assuming_distinct_inputs() {
     let _scope = TraceContext::enter();
     let input = || {
         ArrayRef::from(CellTracer::<Array>::placeholder(VarInfo::new(
-            ArrayInfo::new(Shape::fixed([]), DType::F32),
+            ArrayInfoBuilder::new(ShapeBuilder::fixed([]), DType::F32),
         )))
     };
     let df = gnx_transforms::grad(|a: ArrayRef, _: ArrayRef| a.get()).wrt_arg(0);
@@ -206,9 +208,11 @@ fn grad_rejects_unresolved_cell_aliases_instead_of_assuming_distinct_inputs() {
 fn wrt_indices_select_top_level_arguments_only() {
     let _scope = TraceContext::enter();
     let f = |x: Array, _: Array, _: Array| x;
-    let integer: Array =
-        Tracer::<Array>::placeholder(VarInfo::new(ArrayInfo::new(Shape::fixed([]), DType::I32)))
-            .into();
+    let integer: Array = Tracer::<Array>::placeholder(VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed([]),
+        DType::I32,
+    )))
+    .into();
     let args = (array(&[]), integer, array(&[]));
     let grads = gnx_transforms::grad(f)
         .wrt_args([0, 2])

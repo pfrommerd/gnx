@@ -1,5 +1,6 @@
 use super::{Op, arity, signature};
-use crate::{ArrayInfo, IntoScalar, Scalar};
+use crate::AsShape;
+use crate::{ArrayInfoBuilder, IntoScalar, Scalar};
 
 #[derive(rkyv::Archive, rkyv::Serialize)]
 #[rkyv(archived = ConstantOperation)]
@@ -16,9 +17,10 @@ crate::array_operation!(
     "constant",
     |op, eqn| {
         arity(eqn, 0)?;
-        let info = ArrayInfo::from_info(&eqn.outputs().next().unwrap().info_ref().to_owned())
-            .ok_or_else(|| signature("constant requires array result"))?;
-        if !info.shape().dims().is_empty() {
+        let info =
+            ArrayInfoBuilder::from_info(&eqn.outputs().next().unwrap().info_ref().to_owned())
+                .ok_or_else(|| signature("constant requires array result"))?;
+        if info.shape().rank() != 0 {
             return Err(signature("constant must produce a scalar"));
         }
         op.value().exact(info.dtype())?;

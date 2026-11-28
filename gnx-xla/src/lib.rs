@@ -13,8 +13,8 @@ use gnx_base::pass::{
 };
 use gnx_expr::{RootExpr, Value};
 use gnx_math::{
-    ArrayInfo, DataHandle, Device, DeviceId, ExecOpts, ExecutionBoundary, HostBuffer, HostId,
-    LocalAllocations, MemoryLocation, ShardStorage, TransferPolicy,
+    ArrayHandle, ArrayInfoBuilder, Device, DeviceId, ExecOpts, ExecutionBoundary, HostId,
+    LocalAllocations, LocalArray, MemoryLocation, ShardStorage, TransferPolicy,
 };
 use gnx_transforms::ExpandTransforms;
 use xla::pjrt::{Buffer, Client, Executable};
@@ -218,8 +218,8 @@ impl XlaDevice {
         &self,
         executable: &Executable,
         inputs: &[Arc<Buffer>],
-        output: &[ArrayInfo],
-    ) -> io::Result<Vec<DataHandle>> {
+        output: &[ArrayInfoBuilder],
+    ) -> io::Result<Vec<ArrayHandle>> {
         executable
             .run(inputs, output.len())?
             .into_iter()
@@ -237,28 +237,23 @@ impl XlaDevice {
             .collect()
     }
 
-    /// Borrow a compatible packed host allocation, or retain an allocation
-    /// that this client owns. Incompatible storage requires `AllowCopy`.
-    pub fn import(&self, data: &DataHandle, policy: TransferPolicy) -> io::Result<DataHandle> {
-        if self.resolve(data)?.is_some() {
-            return Ok(data.clone());
-        }
-        let buffer = self.host_import(data, policy)?;
-        self.retain(data.info(), buffer)
+    fn put_blocking(&self, local: LocalArray, policy: TransferPolicy) -> io::Result<ArrayHandle> {
+        let info = local.info().clone();
+        self.retain(info, self.host_import(local, policy)?)
     }
 
     /// Explicit readback. Unknown owners are never contacted by this backend.
-    pub fn download_blocking(&self, data: &DataHandle) -> io::Result<HostBuffer> {
+    fn download_blocking(&self, data: &ArrayHandle) -> io::Result<LocalArray> {
         if let Ok(host) = data.to_host() {
             return Ok(host);
         }
         let buffer = self
             .resolve(data)?
             .ok_or_else(|| unsupported("this XLA client does not own the allocation"))?;
-        HostBuffer::try_fill(data.info(), |bytes| buffer.download_into(bytes))
+        LocalArray::try_fill(data.info(), |bytes| buffer.download_into(bytes))
     }
 
-    fn resolve(&self, data: &DataHandle) -> io::Result<Option<Arc<Buffer>>> {
+    fn resolve(&self, data: &ArrayHandle) -> io::Result<Option<Arc<Buffer>>> {
         let buffer = data
             .single_allocation()
             .and_then(|reference| self.0.allocations.resolve(reference));
@@ -269,29 +264,29 @@ impl XlaDevice {
         Ok(buffer)
     }
 
-    fn import_native(&self, data: &DataHandle, policy: TransferPolicy) -> io::Result<Arc<Buffer>> {
+    fn import_native(&self, data: &ArrayHandle, policy: TransferPolicy) -> io::Result<Arc<Buffer>> {
         if let Some(buffer) = self.resolve(data)? {
             return Ok(buffer);
         }
-        self.host_import(data, policy).map(Arc::new)
+        self.host_import(data.clone().into_host(policy)?, policy)
+            .map(Arc::new)
     }
 
-    fn host_import(&self, data: &DataHandle, policy: TransferPolicy) -> io::Result<Buffer> {
-        let host = data.clone().into_host(policy)?;
+    fn host_import(&self, host: LocalArray, policy: TransferPolicy) -> io::Result<Buffer> {
         let dims = lower::dimensions(host.info())?;
         let dtype = lower::element(host.info().dtype());
         self.0.client.import(
             host,
-            HostBuffer::bytes,
+            LocalArray::bytes,
             dtype,
             &dims,
             policy == TransferPolicy::RequireZeroCopy,
         )
     }
 
-    fn retain(&self, info: ArrayInfo, buffer: Buffer) -> io::Result<DataHandle> {
+    fn retain(&self, info: ArrayInfoBuilder, buffer: Buffer) -> io::Result<ArrayHandle> {
         buffer.check(lower::element(info.dtype()), &lower::dimensions(&info)?)?;
-        DataHandle::single(
+        ArrayHandle::single(
             info,
             match self.0.platform {
                 Platform::Cpu => MemoryLocation::host(self.host()),
@@ -301,7 +296,10 @@ impl XlaDevice {
                     kind: None,
                 },
             },
-            ShardStorage::Reference(self.0.allocations.insert(buffer)),
+            ShardStorage::Reference(self.0.allocations.insert(buffer).with_fetch({
+                let device = self.clone();
+                move |handle| device.download_blocking(handle)
+            })),
         )
     }
 }
@@ -321,8 +319,8 @@ pub struct XlaExecutable {
     device: XlaDevice,
     signature: Arc<RootExpr>,
     boundary: ExecutionBoundary,
-    bounded_inputs: Vec<(usize, ArrayInfo)>,
-    program: Option<(Arc<Executable>, Vec<ArrayInfo>)>,
+    bounded_inputs: Vec<(usize, ArrayInfoBuilder)>,
+    program: Option<(Arc<Executable>, Vec<ArrayInfoBuilder>)>,
 }
 
 impl XlaExecutable {
@@ -341,7 +339,7 @@ impl XlaExecutable {
                     buffer.storage()
                 } else {
                     value
-                        .downcast::<DataHandle>()
+                        .downcast::<ArrayHandle>()
                         .map_err(|_| invalid("XLA argument is not a concrete array"))?
                 };
                 if let Some((_, capacity)) =
@@ -359,7 +357,7 @@ impl XlaExecutable {
                         .resize_prefix(capacity.clone())?;
                     return self
                         .device
-                        .import_native(&DataHandle::new(packed), opts.transfers);
+                        .import_native(&ArrayHandle::new(packed), opts.transfers);
                 }
                 self.device.import_native(data, opts.transfers)
             })
@@ -386,8 +384,7 @@ impl XlaExecutable {
                             .download_blocking(&data)?
                             .resize_prefix(logical)?;
                         return Ok(Value::new(
-                            self.device
-                                .import(&DataHandle::new(compact), opts.transfers)?,
+                            self.device.put_blocking(compact, opts.transfers)?,
                         ));
                     }
                 }
@@ -401,14 +398,13 @@ impl XlaExecutable {
 impl Device for XlaDevice {
     type Outputs = Vec<Value>;
 
-    async fn upload(&self, data: &DataHandle, policy: TransferPolicy) -> io::Result<DataHandle> {
-        let (device, data) = (self.clone(), data.clone());
-        run_blocking("gnx-xla", move || device.import(&data, policy)).await
-    }
-
-    async fn download(&self, data: &DataHandle) -> io::Result<HostBuffer> {
-        let (device, data) = (self.clone(), data.clone());
-        run_blocking("gnx-xla", move || device.download_blocking(&data)).await
+    async fn put_with(
+        &self,
+        local: &LocalArray,
+        policy: TransferPolicy,
+    ) -> io::Result<ArrayHandle> {
+        let (device, local) = (self.clone(), local.clone());
+        run_blocking("gnx-xla", move || device.put_blocking(local, policy)).await
     }
 
     fn execute(
@@ -452,7 +448,7 @@ fn native<T>(result: xla::Result<T>) -> io::Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gnx_math::{ByteOrder, DType, Lease, MemoryView, Shape, StridedLayout};
+    use gnx_math::{ByteOrder, DType, Lease, MemoryView, ShapeBuilder, StridedLayout};
 
     #[test]
     fn repeated_compile_reuses_the_loaded_pjrt_executable() {
@@ -461,10 +457,10 @@ mod tests {
         let device = XlaDevice::cpu(Cache::in_memory()).unwrap();
         let mut b = Builder::new();
         let s = b.symbol_input();
-        let info = gnx_expr::VarInfo::new(ArrayInfo::new(
+        let info = gnx_expr::VarInfo::new(ArrayInfoBuilder::new(
             [Dim::Bounded { symbol: s, max: 8 }]
                 .into_iter()
-                .collect::<gnx_base::Shape>(),
+                .collect::<gnx_base::ShapeBuilder>(),
             DType::F32,
         ));
         let x = b.input(info.clone());
@@ -478,16 +474,16 @@ mod tests {
     #[test]
     fn cpu_aliases_an_aligned_snapshot_and_retains_its_storage() {
         let device = XlaDevice::cpu(gnx_base::cache::Cache::in_memory()).unwrap();
-        let info = ArrayInfo::new(Shape::fixed([2]), DType::F32);
+        let info = ArrayInfoBuilder::new(ShapeBuilder::fixed([2]), DType::F32);
         let values = [1_f32, 2.]
             .into_iter()
             .flat_map(f32::to_le_bytes)
             .collect::<Vec<_>>();
-        let host = HostBuffer::copy_from_slice(info, &values).unwrap();
+        let host = LocalArray::copy_from_slice(info, &values).unwrap();
         let address = host.bytes().as_ptr();
-        let source = DataHandle::new(host);
+        let source = host;
         let buffer =
-            futures_executor::block_on(device.upload(&source, TransferPolicy::RequireZeroCopy))
+            futures_executor::block_on(device.put_with(&source, TransferPolicy::RequireZeroCopy))
                 .unwrap();
         assert_eq!(
             device.resolve(&buffer).unwrap().unwrap().address().unwrap(),
@@ -495,9 +491,7 @@ mod tests {
         );
         drop(source);
         assert_eq!(
-            futures_executor::block_on(device.download(&buffer))
-                .unwrap()
-                .bytes(),
+            futures_executor::block_on(buffer.fetch()).unwrap().bytes(),
             values
         );
     }
@@ -505,10 +499,12 @@ mod tests {
     #[test]
     fn strict_import_rejects_a_misaligned_view_before_copying() {
         let device = XlaDevice::cpu(gnx_base::cache::Cache::in_memory()).unwrap();
-        let source =
-            HostBuffer::copy_from_slice(ArrayInfo::new(Shape::fixed([5]), DType::U8), &[0; 5])
-                .unwrap();
-        let info = ArrayInfo::new(Shape::fixed([1]), DType::F32);
+        let source = LocalArray::copy_from_slice(
+            ArrayInfoBuilder::new(ShapeBuilder::fixed([5]), DType::U8),
+            &[0; 5],
+        )
+        .unwrap();
+        let info = ArrayInfoBuilder::new(ShapeBuilder::fixed([1]), DType::F32);
         let address = source.bytes().as_ptr().cast_mut();
         // SAFETY: the view reads four initialized bytes after the first byte,
         // and the lease keeps the immutable source allocation alive.
@@ -528,7 +524,7 @@ mod tests {
             )
         }
         .unwrap();
-        let data = DataHandle::single(
+        let data = ArrayHandle::single(
             info,
             MemoryLocation::host(device.host()),
             ShardStorage::Local {
@@ -538,17 +534,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            futures_executor::block_on(device.upload(&data, TransferPolicy::RequireZeroCopy))
-                .unwrap_err()
-                .kind(),
+            futures_executor::block_on(
+                device.put_with(&data.to_host().unwrap(), TransferPolicy::RequireZeroCopy)
+            )
+            .unwrap_err()
+            .kind(),
             ErrorKind::Unsupported
         );
-        let copied =
-            futures_executor::block_on(device.upload(&data, TransferPolicy::AllowCopy)).unwrap();
+        let copied = futures_executor::block_on(device.put(&data.to_host().unwrap())).unwrap();
         assert_eq!(
-            futures_executor::block_on(device.download(&copied))
-                .unwrap()
-                .bytes(),
+            futures_executor::block_on(copied.fetch()).unwrap().bytes(),
             [0; 4]
         );
     }

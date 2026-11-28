@@ -1,7 +1,7 @@
 //! The jit-based transformation builders and macros (`map`, `jvp`, `vjp`,
 //! `grad`, `value_and_grad`, `hessian`), executed by the XLA backend.
 
-use gnx_base::Device as _;
+use gnx_base::AsShape;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_executor::block_on;
@@ -9,7 +9,9 @@ use gnx::graph::util::dag;
 use gnx::{Array, Callable, Eval, Graph, TryCallable, jit};
 use gnx_expr::{Invocation, Op, VarInfo, hexpr};
 use gnx_math::ops::{self, add_op, mul_op, reduction::reduce_op, zeros_op};
-use gnx_math::{ArrayInfo, DType, DataHandle, ExecOpts, HostBuffer, Shape, TransferPolicy};
+use gnx_math::{
+    ArrayHandle, ArrayInfoBuilder, DType, ExecOpts, LocalArray, ShapeBuilder, TransferPolicy,
+};
 use gnx_transforms::{grad, hessian, jvp, map, value_and_grad, vjp};
 use gnx_xla::XlaDevice;
 
@@ -18,10 +20,10 @@ const COPY: ExecOpts = ExecOpts {
 };
 
 fn floats(dims: &[usize], data: &[f32]) -> Array {
-    let info = ArrayInfo::new(Shape::fixed(dims.iter().copied()), DType::F32);
+    let info = ArrayInfoBuilder::new(ShapeBuilder::fixed(dims.iter().copied()), DType::F32);
     let bytes: Vec<u8> = data.iter().flat_map(|x| x.to_le_bytes()).collect();
-    Array::from_data(DataHandle::new(
-        HostBuffer::copy_from_slice(info, &bytes).unwrap(),
+    Array::from_data(ArrayHandle::new(
+        LocalArray::copy_from_slice(info, &bytes).unwrap(),
     ))
 }
 
@@ -29,7 +31,7 @@ fn scalar(x: f32) -> Array {
     floats(&[], &[x])
 }
 
-fn apply(op: Op, inputs: &[&Array], info: ArrayInfo) -> Array {
+fn apply(op: Op, inputs: &[&Array], info: ArrayInfoBuilder) -> Array {
     Invocation::invoke(
         op,
         vec![],
@@ -44,8 +46,8 @@ fn apply(op: Op, inputs: &[&Array], info: ArrayInfo) -> Array {
     .into()
 }
 
-fn info(a: &Array) -> ArrayInfo {
-    ArrayInfo::new(a.shape().clone(), a.dtype())
+fn info(a: &Array) -> ArrayInfoBuilder {
+    ArrayInfoBuilder::new(a.shape(), a.dtype())
 }
 
 fn add(a: &Array, b: &Array) -> Array {
@@ -57,8 +59,8 @@ fn mul(a: &Array, b: &Array) -> Array {
 }
 
 fn sum(a: &Array) -> Array {
-    let axes: Vec<_> = (0..a.shape().dims().len()).collect();
-    let scalar = ArrayInfo::new(Shape::fixed([]), a.dtype());
+    let axes: Vec<_> = (0..a.shape().rank()).collect();
+    let scalar = ArrayInfoBuilder::new(ShapeBuilder::fixed([]), a.dtype());
     let metadata = VarInfo::new(scalar.clone());
     let reducer = hexpr! {
         |x: &metadata, y: &metadata| => {
@@ -82,8 +84,8 @@ fn sum(a: &Array) -> Array {
     .into()
 }
 
-fn values(device: &XlaDevice, array: &Array) -> Vec<f32> {
-    block_on(device.download(array.data().expect("evaluated array")))
+fn values(array: &Array) -> Vec<f32> {
+    block_on(array.fetch())
         .unwrap()
         .bytes()
         .chunks_exact(4)
@@ -113,7 +115,7 @@ fn map_specs_select_axes_per_argument_leaf() {
     let w = floats(&[3, 2], &[1., 10., 2., 20., 3., 30.]);
     let b = floats(&[3], &[100., 100., 100.]);
     let out = affine.invoke((xs.clone(), (w, b)));
-    assert_eq!(out.shape(), Shape::fixed([2, 3]));
+    assert_eq!(out.shape(), &ShapeBuilder::fixed([2, 3]));
 
     // The macro form, stacking along axis 1.
     let scaled = gnx_transforms::map!(
@@ -122,14 +124,11 @@ fn map_specs_select_axes_per_argument_leaf() {
         out_axes = 1
     );
     let columns = scaled(xs, floats(&[3], &[1., 2., 3.]));
-    assert_eq!(columns.shape(), Shape::fixed([3, 2]));
+    assert_eq!(columns.shape(), &ShapeBuilder::fixed([3, 2]));
 
     eval(&device, &(out.clone(), columns.clone()));
-    close(
-        &values(&device, &out),
-        &[101., 104., 109., 140., 200., 280.],
-    );
-    close(&values(&device, &columns), &[1., 4., 4., 10., 9., 18.]);
+    close(&values(&out), &[101., 104., 109., 140., 200., 280.]);
+    close(&values(&columns), &[1., 4., 4., 10., 9., 18.]);
 }
 
 #[test]
@@ -164,8 +163,8 @@ fn array_arithmetic_differentiates_through_broadcasts() {
     let f = |x: Array, y: Array| sum(&((&x % &y) / &y - x));
     let (dx, dy) = grad(f).invoke((floats(&[2], &[5., -3.]), scalar(2.))).graph;
     eval(&device, &(dx.clone(), dy.clone()));
-    close(&values(&device, &dx), &[-0.5, -0.5]);
-    close(&values(&device, &dy), &[-0.5]);
+    close(&values(&dx), &[-0.5, -0.5]);
+    close(&values(&dy), &[-0.5]);
 }
 
 #[test]
@@ -188,10 +187,10 @@ fn numpy_and_lax_agree_on_bias_values_and_gradients() {
         let (_, db) = grad(move |x: Array, b: Array| np::sum(&scores(&x, &b), np::ALL))
             .invoke((x.clone(), bias.clone()))
             .graph;
-        assert_eq!(y.shape(), Shape::fixed([2]));
+        assert_eq!(y.shape(), &ShapeBuilder::fixed([2]));
         eval(&device, &(y.clone(), db.clone()));
-        close(&values(&device, &y), &[t, t]);
-        close(&values(&device, &db), &[2. - t * t, 2. - t * t]);
+        close(&values(&y), &[t, t]);
+        close(&values(&db), &[2. - t * t, 2. - t * t]);
     }
 }
 
@@ -206,19 +205,19 @@ fn read_only_cell_gradients_follow_identity_and_snapshot_on_each_call() {
     let df = value_and_grad(|a: ArrayRef, b: ArrayRef| a.get() * b.get()).wrt_arg(0);
     let result = df.invoke((a.clone(), b));
     eval(&device, &(result.0.clone(), result.1.graph.clone()));
-    close(&values(&device, &result.0), &[15.]);
-    close(&values(&device, &result.1.graph.0.get()), &[5.]);
-    close(&values(&device, &result.1.graph.1.get()), &[0.]);
+    close(&values(&result.0), &[15.]);
+    close(&values(&result.1.graph.0.get()), &[5.]);
+    close(&values(&result.1.graph.1.get()), &[0.]);
 
     // Same cached trace; different entry value and different alias pattern.
     a.set(scalar(4.));
     let tied = df.invoke((a.clone(), a.clone()));
     eval(&device, &tied);
-    close(&values(&device, &tied.0), &[16.]);
-    close(&values(&device, &tied.1.graph.0.get()), &[8.]);
+    close(&values(&tied.0), &[16.]);
+    close(&values(&tied.1.graph.0.get()), &[8.]);
     tied.1.graph.0.set(scalar(17.));
-    close(&values(&device, &tied.1.graph.1.get()), &[17.]);
-    close(&values(&device, &a.get()), &[4.]);
+    close(&values(&tied.1.graph.1.get()), &[17.]);
+    close(&values(&a.get()), &[4.]);
 
     // A captured handle aliases the explicit input. Returning a read
     // directly must work too (a forwarded SSA result, not an equation).
@@ -228,7 +227,7 @@ fn read_only_cell_gradients_follow_identity_and_snapshot_on_each_call() {
         .invoke((a.clone(),))
         .graph;
     eval(&device, &dx);
-    close(&values(&device, &dx.get()), &[8.]);
+    close(&values(&dx.get()), &[8.]);
     let square_grad = jit(|x: ArrayRef| {
         grad(|z: ArrayRef| z.get() * z.get())
             .invoke((x,))
@@ -238,11 +237,11 @@ fn read_only_cell_gradients_follow_identity_and_snapshot_on_each_call() {
     });
     let dx = square_grad.invoke((a.clone(),));
     eval(&device, &dx);
-    close(&values(&device, &dx), &[8.]);
+    close(&values(&dx), &[8.]);
 
     let (dx,) = grad(|x: ArrayRef| x.get()).invoke((a,)).graph;
     eval(&device, &dx);
-    close(&values(&device, &dx.get()), &[1.]);
+    close(&values(&dx.get()), &[1.]);
 }
 
 #[test]
@@ -252,14 +251,14 @@ fn indexed_reads_updates_and_gradients() {
     let x = floats(&[2, 3], &[1., 2., 3., 4., 5., 6.]);
     let indices = lax::zeros([1, 2], DType::I32);
     let y = x.at((.., &indices));
-    assert_eq!(y.shape(), Shape::fixed([2, 1, 2]));
+    assert_eq!(y.shape(), &ShapeBuilder::fixed([2, 1, 2]));
     eval(&device, &y);
-    close(&values(&device, &y), &[1., 1., 4., 4.]);
+    close(&values(&y), &[1., 1., 4., 4.]);
     let (dx,) = grad(|x: Array| np::sum(&x.at((.., &indices)), np::ALL))
         .invoke((x.clone(),))
         .graph;
     eval(&device, &dx);
-    close(&values(&device, &dx), &[2., 0., 0., 2., 0., 0.]);
+    close(&values(&dx), &[2., 0., 0., 2., 0., 0.]);
     assert!(x.try_at((.., 3)).is_err());
     assert!(x.try_at((&indices, &indices)).is_err());
     let cell = ArrayRef::new(x);
@@ -272,11 +271,11 @@ fn indexed_reads_updates_and_gradients() {
     for (new, old) in [([7., 8.], [5., 6.]), ([9., 10.], [7., 8.])] {
         let before = swap.invoke((cell.clone(), floats(&[2], &new)));
         eval(&device, &before);
-        close(&values(&device, &before), &old);
+        close(&values(&before), &old);
     }
     let final_value = cell.get();
     eval(&device, &final_value);
-    close(&values(&device, &final_value), &[1., 2., 3., 4., 9., 10.]);
+    close(&values(&final_value), &[1., 2., 3., 4., 9., 10.]);
 }
 
 #[test]
@@ -289,9 +288,9 @@ fn cell_grad_keeps_value_arguments_positional_and_rejects_writes() {
         .invoke((x.clone(), x, cell.clone()))
         .graph;
     eval(&device, &result);
-    close(&values(&device, &result.0), &[1.]);
-    close(&values(&device, &result.1), &[3.]);
-    close(&values(&device, &result.2.get()), &[2.]);
+    close(&values(&result.0), &[1.]);
+    close(&values(&result.1), &[3.]);
+    close(&values(&result.2.get()), &[2.]);
 
     let write = grad(|x: ArrayRef| {
         x.set(scalar(99.));
@@ -309,7 +308,7 @@ fn cell_grad_keeps_value_arguments_positional_and_rejects_writes() {
         .unwrap()
         .to_string();
     assert!(err.contains("cannot write"), "{err}");
-    close(&values(&device, &cell.get()), &[3.]);
+    close(&values(&cell.get()), &[3.]);
 }
 
 #[test]
@@ -340,17 +339,11 @@ fn affine_model_differentiates_only_params() {
     let (loss, grads) = loss.invoke((model, x));
     eval(&device, &(loss.clone(), grads.graph.clone()));
     let (dm, dx) = grads.graph;
-    close(&values(&device, &loss), &[40.]);
-    close(
-        &values(&device, &dm.head.weight.value()),
-        &[2., 4., 4., 2., 4., 4.],
-    );
-    close(
-        &values(&device, &dm.head.bias().unwrap().value()),
-        &[4., 4.],
-    );
-    close(&values(&device, &dm.scale), &[0.]);
-    close(&values(&device, &dx), &[0.; 6]);
+    close(&values(&loss), &[40.]);
+    close(&values(&dm.head.weight.value()), &[2., 4., 4., 2., 4., 4.]);
+    close(&values(&dm.head.bias().unwrap().value()), &[4., 4.]);
+    close(&values(&dm.scale), &[0.]);
+    close(&values(&dx), &[0.; 6]);
 }
 
 #[test]
@@ -367,7 +360,7 @@ fn momentum_state_threads_through_jit_on_plain_arrays() {
     let (p, state) = step.invoke((p, scalar(4.), state));
     let (p, _) = step.invoke((p, scalar(0.), state));
     eval(&device, &p);
-    close(&values(&device, &p), &[0.5]);
+    close(&values(&p), &[0.5]);
 }
 
 #[test]
@@ -405,9 +398,9 @@ fn adamw_updates_tied_parameters_once_and_skips_buffers() {
         &device,
         &(first.clone(), second.clone(), model.buffer.clone()),
     );
-    close(&values(&device, &first), &[1.8]);
-    close(&values(&device, &second), &[1.7152632]);
-    close(&values(&device, &model.buffer), &[17.]);
+    close(&values(&first), &[1.8]);
+    close(&values(&second), &[1.7152632]);
+    close(&values(&model.buffer), &[17.]);
     assert_eq!(opt.state().0.first.len(), 1);
 
     // A different alias topology must fail before writing or advancing state.
@@ -419,7 +412,7 @@ fn adamw_updates_tied_parameters_once_and_skips_buffers() {
     assert!(opt.update(&params, f.invoke((bad, scalar(1.)))).is_err());
     let step = opt.state().0.step.astype(DType::F32);
     eval(&device, &step);
-    close(&values(&device, &step), &[2.]);
+    close(&values(&step), &[2.]);
 }
 
 #[test]
@@ -449,7 +442,7 @@ fn sparse_updates_match_paths_and_leave_omitted_cells_and_moments_alone() {
     ];
     eval(&device, &vals);
     for (v, expected) in vals.iter().zip([1.9, 3.7, 0., 0.1, 2.]) {
-        close(&values(&device, v), &[expected]);
+        close(&values(v), &[expected]);
     }
 }
 
@@ -469,8 +462,8 @@ fn grad_and_value_and_grad_follow_wrt() {
     let (dx_only, dy_zero) = only_x.invoke((x.clone(), y.clone())).graph;
     let (dx_zero, dy_only) = grad(f).wrt_arg(1).invoke((x.clone(), y.clone())).graph;
     eval(&device, &(dx_zero.clone(), dy_only.clone()));
-    close(&values(&device, &dx_zero), &[0., 0.]);
-    close(&values(&device, &dy_only), &[1., 4.]);
+    close(&values(&dx_zero), &[0., 0.]);
+    close(&values(&dy_only), &[1., 4.]);
     // Same signature: the wrapper's trace is reused.
     let before = traces.load(Ordering::Relaxed);
     let _ = both.invoke((x.clone(), y.clone()));
@@ -489,13 +482,13 @@ fn grad_and_value_and_grad_follow_wrt() {
         &(dx.clone(), dy.clone(), dx_only.clone(), dy_zero.clone()),
     );
     eval(&device, &(value.clone(), gx.clone(), dy_macro.clone()));
-    close(&values(&device, &dx), &[6., 16.]); // 2xy
-    close(&values(&device, &dy), &[1., 4.]); // x^2
-    close(&values(&device, &dx_only), &[6., 16.]);
-    close(&values(&device, &dy_zero), &[0., 0.]);
-    close(&values(&device, &value), &[1. * 3. + 4. * 4.]);
-    close(&values(&device, &gx), &[6., 16.]);
-    close(&values(&device, &dy_macro), &[1., 4.]);
+    close(&values(&dx), &[6., 16.]); // 2xy
+    close(&values(&dy), &[1., 4.]); // x^2
+    close(&values(&dx_only), &[6., 16.]);
+    close(&values(&dy_zero), &[0., 0.]);
+    close(&values(&value), &[1. * 3. + 4. * 4.]);
+    close(&values(&gx), &[6., 16.]);
+    close(&values(&dy_macro), &[1., 4.]);
 }
 
 #[test]
@@ -518,16 +511,16 @@ fn jvp_vjp_and_pullback() {
         &(out.clone(), tangent.clone(), cx.clone(), cy.clone()),
     );
     eval(&device, &(primal.clone(), zero.clone(), cy_only.clone()));
-    close(&values(&device, &out), &[12., 24.]);
+    close(&values(&out), &[12., 24.]);
     close(
-        &values(&device, &tangent),
+        &values(&tangent),
         &[1. * 5. - 2. + 1., 0.5 * 7. + 3. * 2. + 0.5],
     );
-    close(&values(&device, &cx), &[6., 16.]);
-    close(&values(&device, &cy), &[2., 6.]);
-    close(&values(&device, &primal), &[12., 24.]);
-    close(&values(&device, &zero), &[0., 0.]);
-    close(&values(&device, &cy_only), &[2., 3.]);
+    close(&values(&cx), &[6., 16.]);
+    close(&values(&cy), &[2., 6.]);
+    close(&values(&primal), &[12., 24.]);
+    close(&values(&zero), &[0., 0.]);
+    close(&values(&cy_only), &[2., 3.]);
 }
 
 #[test]
@@ -539,7 +532,7 @@ fn transformations_compose() {
     let (d2,) = second.invoke((scalar(2.),)).graph;
     // Hessian of sum(x³) is diag(6x).
     let h = hessian(|x: Array| sum(&cube(x))).invoke((floats(&[2], &[1., 2.]),));
-    assert_eq!(h.shape(), Shape::fixed([2, 2]));
+    assert_eq!(h.shape(), &ShapeBuilder::fixed([2, 2]));
     // Per-example gradients of w * x with respect to the shared w.
     let per_example = map(grad(|w: Array, x: Array| mul(&w, &x)).wrt_arg(0)).in_axes(dag!(*, 0));
     let (dw, _) = per_example
@@ -550,10 +543,10 @@ fn transformations_compose() {
     let (d1,) = jitted.invoke((scalar(2.),)).graph;
 
     eval(&device, &(d2.clone(), h.clone(), dw.clone(), d1.clone()));
-    close(&values(&device, &d2), &[12.]);
-    close(&values(&device, &h), &[6., 0., 0., 12.]);
-    close(&values(&device, &dw), &[1., 2., 3., 4.]);
-    close(&values(&device, &d1), &[12.]);
+    close(&values(&d2), &[12.]);
+    close(&values(&h), &[6., 0., 0., 12.]);
+    close(&values(&dw), &[1., 2., 3., 4.]);
+    close(&values(&d1), &[12.]);
 }
 
 #[test]
@@ -563,7 +556,7 @@ fn stop_gradient_passes_through_the_primal_and_stops_both_derivatives() {
     let (y, dy) = jvp(f).invoke(((scalar(3.),), (scalar(2.),)));
     let (_, (dx,)) = vjp(f).invoke(((scalar(3.),), scalar(1.)));
     eval(&device, &(y.clone(), dy.clone(), dx.clone()));
-    close(&values(&device, &y), &[9.]);
-    close(&values(&device, &dy), &[6.]);
-    close(&values(&device, &dx), &[3.]);
+    close(&values(&y), &[9.]);
+    close(&values(&dy), &[6.]);
+    close(&values(&dx), &[3.]);
 }

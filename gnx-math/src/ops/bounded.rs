@@ -16,7 +16,7 @@ impl AxisLengthOperation {
 }
 gnx_base::array_operation!(AxisLengthOperation, "axis_length", |eqn| arity(eqn, 1));
 
-fn invoke(op: Op, args: &[&crate::Array], info: crate::ArrayInfo) -> crate::Array {
+fn invoke(op: Op, args: &[&crate::Array], info: crate::ArrayInfoBuilder) -> crate::Array {
     gnx_expr::Invocation::invoke(
         op,
         vec![],
@@ -34,7 +34,7 @@ pub fn pad_to_bound(x: &crate::Array) -> crate::Array {
     invoke(
         Op::new(PadToBoundOperation),
         &[x],
-        crate::ArrayInfo::new(x.shape(), x.dtype()).capacity(),
+        crate::ArrayInfoBuilder::new(x.shape(), x.dtype()).capacity(),
     )
 }
 /// Runtime length of a bounded axis as an i32 scalar.
@@ -44,6 +44,6 @@ pub fn axis_length(x: &crate::Array, axis: usize) -> crate::Array {
             axis: axis.try_into().expect("axis fits u32"),
         }),
         &[x],
-        crate::ArrayInfo::new(crate::Shape::fixed([]), crate::DType::I32),
+        crate::ArrayInfoBuilder::new(crate::ShapeBuilder::fixed([]), crate::DType::I32),
     )
 }

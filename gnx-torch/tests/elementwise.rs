@@ -1,13 +1,16 @@
 use gnx_expr::{EqnSource, ExprBuilder, Op, VarInfo, VarScope};
 use gnx_math::{
-    ArrayInfo, DType, Shape,
+    ArrayInfoBuilder, DType, ShapeBuilder,
     ops::{elementwise as ew, select_op},
 };
 use gnx_torch::{TorchDevice, TorchExecutable};
 use tch::{CModule, Kind, Tensor};
 
 fn info(k: DType, shape: &[usize]) -> VarInfo {
-    VarInfo::new(ArrayInfo::new(Shape::fixed(shape.iter().copied()), k))
+    VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed(shape.iter().copied()),
+        k,
+    ))
 }
 fn compile(op: Op, inputs: &[VarInfo], output: VarInfo) -> std::io::Result<TorchExecutable> {
     let mut vars = VarScope::new();

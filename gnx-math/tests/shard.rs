@@ -1,12 +1,15 @@
 use gnx_expr::{EqnSource, ExprBuilder, VarInfo, VarScope};
 use gnx_math::{
-    ArrayInfo, DType, Shape,
+    ArrayInfoBuilder, DType, ShapeBuilder,
     shard::{Sharding, constraint_op, replicate_op},
 };
 
 #[test]
 fn sharding_is_a_checked_metadata_preserving_ssa_annotation() {
-    let info = VarInfo::new(ArrayInfo::new(Shape::fixed([8, 4]), DType::F32));
+    let info = VarInfo::new(ArrayInfoBuilder::new(
+        ShapeBuilder::fixed([8, 4]),
+        DType::F32,
+    ));
     let mut scope = VarScope::new();
     let input = scope.create_var();
     let output = scope.create_var();
