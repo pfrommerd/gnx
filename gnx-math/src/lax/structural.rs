@@ -21,7 +21,7 @@ pub fn try_transpose(x: &Array, permutation: &[usize]) -> Result<Array> {
     Ok(invoke_array(
         ops::transpose_op(permutation),
         &[x],
-        &ArrayInfoBuilder::new(shape, x.dtype()),
+        ArrayInfoBuilder::new(shape, x.dtype()),
     ))
 }
 primitive!(/// Select elements from matching-shape operands using a boolean predicate.
@@ -39,7 +39,7 @@ pub fn try_select(predicate: &Array, yes: &Array, no: &Array) -> Result<Array> {
     Ok(invoke_array(
         ops::select_op(),
         &[predicate, yes, no],
-        &ArrayInfoBuilder::new(yes.shape(), yes.dtype()),
+        ArrayInfoBuilder::new(yes.shape(), yes.dtype()),
     ))
 }
 
@@ -54,7 +54,7 @@ pub fn try_scalar(value: impl crate::IntoScalar, dtype: DType) -> Result<Array> 
 /// A zero-filled array of the specified shape and dtype.
 pub fn zeros(shape: impl IntoShape, dtype: DType) -> Array {
     assert!(!dtype.is_key(), "construct keys with random::key");
-    invoke_array(ops::zeros_op(), &[], &ArrayInfoBuilder::new(shape, dtype))
+    invoke_array(ops::zeros_op(), &[], ArrayInfoBuilder::new(shape, dtype))
 }
 
 primitive!(/// Coordinates along `axis` in a fixed output shape.
@@ -71,7 +71,7 @@ pub fn try_iota(shape: impl IntoShape, axis: usize, dtype: DType) -> Result<Arra
     Ok(invoke_array(
         ops::creation::iota(axis),
         &[],
-        &ArrayInfoBuilder::new(shape, dtype),
+        ArrayInfoBuilder::new(shape, dtype),
     ))
 }
 primitive!(/// Slice one fixed-size axis with a half-open interval.
@@ -88,7 +88,7 @@ pub fn try_slice_axis(x: &Array, axis: usize, start: usize, end: usize) -> Resul
     Ok(invoke_array(
         ops::indexing::slice(&ranges),
         &[x],
-        &ArrayInfoBuilder::new(ShapeBuilder::fixed(dims), x.dtype()),
+        ArrayInfoBuilder::new(ShapeBuilder::fixed(dims), x.dtype()),
     ))
 }
 primitive!(/// Join fixed-shape arrays along an existing axis.
@@ -121,7 +121,7 @@ pub fn try_concatenate(xs: &[&Array], axis: usize) -> Result<Array> {
     Ok(invoke_array(
         ops::shape::concatenate(axis),
         xs,
-        &ArrayInfoBuilder::new(ShapeBuilder::fixed(dims), x.dtype()),
+        ArrayInfoBuilder::new(ShapeBuilder::fixed(dims), x.dtype()),
     ))
 }
 fn check_slice(dims: &[usize], sizes: &[usize], starts: &[&Array]) -> Result<()> {
@@ -148,7 +148,7 @@ pub fn try_dynamic_slice(x: &Array, starts: &[&Array], sizes: impl IntoShape) ->
     check_slice(&fixed(x)?, &ops::fixed_dims(&info)?, starts)?;
     let mut inputs = vec![x];
     inputs.extend_from_slice(starts);
-    Ok(invoke_array(ops::indexing::dynamic_slice(), &inputs, &info))
+    Ok(invoke_array(ops::indexing::dynamic_slice(), &inputs, info))
 }
 primitive!(/// Replace a slice starting at runtime scalar indices and return the updated array.
     dynamic_update_slice, try_dynamic_update_slice(x: &Array, update: &Array, starts: &[&Array]) -> Array);
@@ -163,7 +163,7 @@ pub fn try_dynamic_update_slice(x: &Array, update: &Array, starts: &[&Array]) ->
     Ok(invoke_array(
         ops::indexing::dynamic_update_slice(),
         &inputs,
-        &ArrayInfoBuilder::new(x.shape(), x.dtype()),
+        ArrayInfoBuilder::new(x.shape(), x.dtype()),
     ))
 }
 primitive!(/// Generalized dot product. Output axes are batch, free lhs, then free rhs axes.
@@ -212,7 +212,7 @@ pub fn try_dot_general(lhs: &Array, rhs: &Array, axes: DotDimensions) -> Result<
     Ok(invoke_array(
         ops::contraction::dot_general(axes),
         &[lhs, rhs],
-        &info,
+        info,
     ))
 }
 primitive!(/// Largest `k` values along the last axis, and their `i32` indices.

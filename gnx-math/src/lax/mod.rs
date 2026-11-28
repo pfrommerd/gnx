@@ -71,7 +71,7 @@ pub fn try_broadcast_in_dim(x: &Array, shape: impl IntoShape, axes: &[usize]) ->
     Ok(invoke_array(
         ops::shape::broadcast_in_dim(axes),
         &[x],
-        &ArrayInfoBuilder::new(shape, x.dtype()),
+        ArrayInfoBuilder::new(shape, x.dtype()),
     ))
 }
 
@@ -93,7 +93,7 @@ pub fn try_tanh(x: &Array) -> Result<Array> {
     Ok(invoke_array(
         ops::elementwise::tanh(),
         &[x],
-        &ArrayInfoBuilder::new(x.shape(), x.dtype()),
+        ArrayInfoBuilder::new(x.shape(), x.dtype()),
     ))
 }
 
@@ -124,7 +124,7 @@ pub fn try_reduce_sum(x: &Array, axes: &[usize]) -> Result<Array> {
     Ok(invoke_array(
         ops::reduction::reduce_add_op(axes),
         &[x],
-        &ArrayInfoBuilder::new(shape, x.dtype()),
+        ArrayInfoBuilder::new(shape, x.dtype()),
     ))
 }
 

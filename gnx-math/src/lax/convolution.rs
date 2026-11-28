@@ -85,6 +85,6 @@ pub fn try_conv_general_dilated(x: &Array, kernel: &Array, p: ConvParameters) ->
     Ok(invoke_array(
         ops::contraction::conv_general_dilated(p),
         &[x, kernel],
-        &ArrayInfoBuilder::new(shape, x.dtype()),
+        ArrayInfoBuilder::new(shape, x.dtype()),
     ))
 }

@@ -39,7 +39,6 @@ use crate::var::{Info, InfoTypeCtx, InfoTypeImpls, InfoTypeTable, VarInfoData, V
 pub trait ExprSource: Sized {
     /// The archived form of an expression of this kind.
     type Data: Portable;
-
     /// A view of an archived expression of this kind.
     type View<'a>: Copy
     where

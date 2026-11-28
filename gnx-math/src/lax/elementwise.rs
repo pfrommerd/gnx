@@ -18,7 +18,7 @@ macro_rules! unary {
             #[doc = concat!("Elementwise `", stringify!($name), "`, preserving shape and dtype.")]
             $name, $checked(x: &Array) -> Array {
                 if x.dtype().is_key() || !($valid)(x.dtype()) { return Err(signature(concat!("unsupported dtype for ", stringify!($name)))); }
-                Ok(invoke_array(e::$op(), &[x], &ArrayInfoBuilder::new(x.shape(), x.dtype())))
+                Ok(invoke_array(e::$op(), &[x], ArrayInfoBuilder::new(x.shape(), x.dtype())))
             }
         }
     };
@@ -35,7 +35,7 @@ primitive! {
     /// Absolute value; complex inputs produce real magnitudes.
     abs, try_abs(x: &Array) -> Array {
         let dtype = match x.dtype() { Bool | KeyThreeFry2x32 | KeyPhilox4x32 => return Err(signature("abs requires numeric input")), C64 => F32, C128 => F64, t => t };
-        Ok(invoke_array(e::abs(), &[x], &ArrayInfoBuilder::new(x.shape(), dtype)))
+        Ok(invoke_array(e::abs(), &[x], ArrayInfoBuilder::new(x.shape(), dtype)))
     }
 }
 
@@ -47,7 +47,7 @@ macro_rules! binary {
                 let t = x.dtype();
                 if t != y.dtype() || x.shape() != y.shape() { return Err(signature(concat!(stringify!($name), " requires matching shapes and dtypes"))); }
                 if t.is_key() || !($valid)(t) { return Err(signature(concat!("unsupported dtype for ", stringify!($name)))); }
-                Ok(invoke_array($op, &[x,y], &ArrayInfoBuilder::new(x.shape(), ($dtype)(t))))
+                Ok(invoke_array($op, &[x,y], ArrayInfoBuilder::new(x.shape(), ($dtype)(t))))
             }
         }
     };

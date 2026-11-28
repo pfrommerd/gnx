@@ -29,7 +29,7 @@ fn scalar(n: u32) -> Array {
 fn op(op: Op, x: &Array, rest: &[&Array], dtype: DType) -> Array {
     let mut inputs = vec![x];
     inputs.extend_from_slice(rest);
-    invoke_array(op, &inputs, &ArrayInfoBuilder::new(x.shape(), dtype))
+    invoke_array(op, &inputs, ArrayInfoBuilder::new(x.shape(), dtype))
 }
 fn binary(opcode: Op, x: &Array, y: &Array) -> Array {
     op(opcode, x, &[y], x.dtype())

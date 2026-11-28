@@ -4,7 +4,7 @@ use crate::{Array, ArrayInfoBuilder, DType, ShapeBuilder, ops};
 use gnx_expr::{Invocation, LoweringError, Op, VarInfo};
 use std::ops::{Add, Div, Mul, Rem, Sub};
 
-pub fn apply(op: Op, inputs: &[&Array], info: &ArrayInfoBuilder) -> Array {
+pub fn apply(op: Op, inputs: &[&Array], info: ArrayInfoBuilder) -> Array {
     Invocation::invoke(
         op,
         vec![],
@@ -40,7 +40,7 @@ fn binary(lhs: &Array, rhs: &Array, op: Op) -> Result<Array, LoweringError> {
         return Ok(apply(
             op,
             &[lhs, rhs],
-            &ArrayInfoBuilder::new(lhs.shape(), dtype),
+            ArrayInfoBuilder::new(lhs.shape(), dtype),
         ));
     }
     let (lhs_shape, rhs_shape) = (lhs.shape(), rhs.shape());
@@ -69,9 +69,9 @@ fn binary(lhs: &Array, rhs: &Array, op: Op) -> Result<Array, LoweringError> {
             return x.clone();
         }
         let axes = (rank - x.shape().rank()..rank).collect::<Vec<_>>();
-        apply(ops::broadcast_in_dim_op(&axes), &[x], &info)
+        apply(ops::broadcast_in_dim_op(&axes), &[x], info.clone())
     };
-    Ok(apply(op, &[&expand(lhs), &expand(rhs)], &info))
+    Ok(apply(op, &[&expand(lhs), &expand(rhs)], info))
 }
 
 macro_rules! arithmetic {

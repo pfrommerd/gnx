@@ -269,7 +269,7 @@ impl Array {
         invoke_array(
             ops::creation::scalar_op(value),
             &[],
-            &ArrayInfoBuilder::new((), dtype),
+            ArrayInfoBuilder::new((), dtype),
         )
     }
     /// Create an exactly representable constant with an explicit result dtype.
@@ -286,7 +286,7 @@ impl Array {
         Ok(invoke_array(
             ops::convert_element_type_op(),
             &[self],
-            &ArrayInfoBuilder::new(self.shape(), dtype),
+            ArrayInfoBuilder::new(self.shape(), dtype),
         ))
     }
     #[track_caller]

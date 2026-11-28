@@ -155,7 +155,7 @@ pub fn log_softmax(x: &Array) -> Array {
     let log_sum = gnx_base::invoke_array(
         crate::ops::elementwise::log(),
         &[&s],
-        &crate::ArrayInfoBuilder::new(s.shape(), s.dtype()),
+        crate::ArrayInfoBuilder::new(s.shape(), s.dtype()),
     );
     (z - log_sum).astype(x.dtype())
 }

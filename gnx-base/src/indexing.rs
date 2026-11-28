@@ -159,7 +159,7 @@ impl Array {
             invoke_array(
                 slice(&w.ranges),
                 &[self],
-                &ArrayInfoBuilder::new(shape, self.dtype()),
+                ArrayInfoBuilder::new(shape, self.dtype()),
             )
         } else {
             self.clone()
@@ -195,7 +195,7 @@ impl Array {
             return Ok(invoke_array(
                 crate::ops::zeros_op(),
                 &[],
-                &ArrayInfoBuilder::new(out, self.dtype()),
+                ArrayInfoBuilder::new(out, self.dtype()),
             ));
         }
         if sizes[axis] == 0 {
@@ -220,7 +220,7 @@ impl Array {
         Ok(invoke_array(
             gather(p),
             &[self, &indices.reshape(ix)],
-            &ArrayInfoBuilder::new(out, self.dtype()),
+            ArrayInfoBuilder::new(out, self.dtype()),
         ))
     }
     #[track_caller]
@@ -256,7 +256,7 @@ impl Array {
                 invoke_array(
                     constant(i64::try_from(a).expect("slice offset exceeds I64")),
                     &[],
-                    &ArrayInfoBuilder::new((), DType::I64),
+                    ArrayInfoBuilder::new((), DType::I64),
                 )
             })
             .collect::<Vec<_>>();
@@ -265,7 +265,7 @@ impl Array {
         Ok(invoke_array(
             dynamic_update_slice(),
             &args,
-            &ArrayInfoBuilder::new(self.shape(), self.dtype()),
+            ArrayInfoBuilder::new(self.shape(), self.dtype()),
         ))
     }
     #[track_caller]
